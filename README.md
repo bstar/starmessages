@@ -1,0 +1,46 @@
+# STAR/MESSAGES
+
+Read and send Messages (iMessage and SMS) from a Mac, over SSH, in a terminal.
+Built on [STAR/CORE](https://github.com/bstar/starcore): in Kitty it draws
+real chat bubbles, photos and video posters; anywhere else it runs in terminal
+cells.
+
+- Conversations, threads, photos and videos from the Mac's `chat.db`, with
+  contact names from its address book.
+- Live updates pushed from a small agent on the Mac, which also keeps it awake
+  while on power.
+- Send text, emoji and files. Drag files onto the window (Kitty 0.47+), or
+  paste pictures and copied files (Kitty 0.44.1+ paste events), over SSH too.
+- Tapbacks and emoji reactions with the same mouse controls as Messages
+  (needs Accessibility on the Mac, see below).
+
+## Setup
+
+The Mac needs Remote Login (SSH) turned on and an SSH host alias, `mac` by
+default, that logs in without a password. On first run STAR/MESSAGES walks
+through the rest and installs its agent. On the Mac, allow
+`sshd-keygen-wrapper`:
+
+- Full Disk Access, to read `~/Library/Messages/chat.db`.
+- Automation of Messages, to send.
+- Accessibility, for reactions.
+
+Files you send are copied to `~/Pictures/STAR Messages` on the Mac, where
+Messages may read them, and removed after two days.
+
+## Build and run
+
+```sh
+nix develop -c cargo build --release
+target/release/starmessages            # the Mac at ssh host "mac"
+target/release/starmessages --host my-mac
+target/release/starmessages --demo     # fictional conversations, no SSH
+target/release/starmessages --check    # test the connection, printing counts only
+```
+
+`vendor/crossterm` is crossterm with Kitty's OSC 72 and OSC 5522 replies
+parsed whole; see its `STAR.md`. It keeps its own MIT license.
+
+## License
+
+GPL-3.0-only. See `LICENSE`.

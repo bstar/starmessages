@@ -1,0 +1,488 @@
+//! A background thread owns the Mac connection. The interface sends it
+//! requests and drains its updates on every tick; nothing blocks drawing.
+use crate::mac::{Remote, Target};
+use crate::model::{ChatRow, Contacts, RawMessage};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use starcore::image::RgbaImage;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const STEPS: [&str; 6] = [
+    "SSH session",
+    "Open chat.db",
+    "Load contacts",
+    "Install Mac agent",
+    "Allow reactions",
+    "Start live updates",
+];
+/// Without the agent's change stream, look this often.
+const POLL: Duration = Duration::from_millis(1500);
+/// With it, a slow safety net in case an event is ever missed.
+const SAFETY: Duration = Duration::from_secs(60);
+const THREAD_LIMIT: usize = 400;
+
+pub enum Request {
+    Open(String, Vec<i64>),
+    Send {
+        local: u64,
+        target: Target,
+        text: String,
+        /// Files to send first, kept alive until they are uploaded.
+        files: Vec<crate::attach::Outgoing>,
+    },
+    Refresh,
+    /// The agent saw chat.db change.
+    Changed,
+    /// The agent's stream started (true) or ended (false).
+    Watching(bool),
+    /// Add, change or take back my reaction to a message.
+    React {
+        target: Target,
+        guid: String,
+        /// The message's text, to find its bubble in Messages.
+        text: String,
+        react: crate::model::React,
+        remove: bool,
+    },
+}
+
+pub enum Update {
+    Step {
+        index: usize,
+        done: bool,
+        detail: String,
+    },
+    Contacts(Contacts),
+    Chats(Vec<ChatRow>),
+    Thread(String, Vec<RawMessage>),
+    Sent {
+        local: u64,
+        error: Option<String>,
+    },
+    Synced,
+    Failed(String),
+    /// A reaction went through, or why not.
+    Reacted {
+        guid: String,
+        error: Option<String>,
+    },
+    /// A decoded attachment preview, or why it is unavailable.
+    Image(i64, Result<Arc<RgbaImage>, String>),
+    /// A large version for the viewer, already PNG-encoded for the frontend.
+    Full(i64, Result<Full, String>),
+    /// One line for the status bar.
+    Note(String),
+    /// Whether reactions can drive Messages on the Mac.
+    Access(crate::mac::Access),
+}
+
+pub struct Full {
+    pub png: Arc<String>,
+    pub size: (u32, u32),
+}
+
+/// Attachment work: previews queue on one thread, the viewer's large
+/// pictures and video playback on another so neither waits on the other.
+#[derive(Clone, Copy)]
+pub enum Media {
+    Preview { id: i64, video: bool },
+    Full { id: i64, video: bool },
+    /// Fetch the original file and open it in mpv.
+    Play { id: i64, video: bool },
+}
+
+pub struct Channels {
+    pub requests: Sender<Request>,
+    pub previews: Sender<Media>,
+    pub media: Sender<Media>,
+    pub updates: Receiver<Update>,
+}
+
+/// Longest side fetched from the Mac; previews are drawn far smaller.
+const IMAGE_MAX: u32 = 720;
+
+/// Longest side of the viewer's picture.
+const FULL_MAX: u32 = 2048;
+
+pub fn spawn(host: Option<String>) -> Channels {
+    let (req_tx, req_rx) = channel();
+    let req_loop = req_tx.clone();
+    let (up_tx, up_rx) = channel();
+    let (img_tx, img_rx) = channel();
+    let (media_tx, media_rx) = channel();
+    for (name, rx) in [("starmessages-images", img_rx), ("starmessages-media", media_rx)] {
+        let tx = up_tx.clone();
+        let host = host.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || media_loop(host, rx, tx))
+            .expect("spawn media worker");
+    }
+    std::thread::Builder::new()
+        .name("starmessages-mac".into())
+        .spawn(move || match host {
+            Some(host) => run(Remote::new(&host), req_rx, req_loop, up_tx),
+            None => crate::demo::run(req_rx, up_tx),
+        })
+        .expect("spawn worker");
+    Channels {
+        requests: req_tx,
+        previews: img_tx,
+        media: media_tx,
+        updates: up_rx,
+    }
+}
+
+/// Fetches attachments one at a time on their own SSH channel so a slow
+/// photo never delays the message poll. JPEGs are kept in the user's cache.
+fn media_loop(host: Option<String>, rx: Receiver<Media>, tx: Sender<Update>) {
+    let remote = host.as_deref().map(Remote::new);
+    let dir = host.as_deref().and_then(cache_dir);
+    while let Ok(job) = rx.recv() {
+        let update = match job {
+            Media::Preview { id, video } => Update::Image(
+                id,
+                match &remote {
+                    None => Ok(Arc::new(crate::demo::photo(id))),
+                    Some(remote) => fetch(remote, dir.as_ref(), id, IMAGE_MAX, video).map(Arc::new),
+                },
+            ),
+            Media::Full { id, video } => {
+                let image = match &remote {
+                    None => Ok(crate::demo::photo(id)),
+                    Some(remote) => fetch(remote, dir.as_ref(), id, FULL_MAX, video),
+                };
+                Update::Full(id, image.and_then(|i| full(&i)))
+            }
+            Media::Play { id, video } => Update::Note(match play(remote.as_ref(), dir.as_ref(), id, video, &tx) {
+                Ok(()) => String::new(),
+                Err(e) => format!("Could not open it: {e}"),
+            }),
+        };
+        if tx.send(update).is_err() {
+            return;
+        }
+    }
+}
+fn fetch(remote: &Remote, dir: Option<&PathBuf>, id: i64, max: u32, video: bool) -> Result<RgbaImage, String> {
+    let name = if max == IMAGE_MAX { format!("{id}.jpg") } else { format!("{id}-{max}.jpg") };
+    let path = dir.map(|d| d.join(name));
+    let cached = path.as_ref().and_then(|p| std::fs::read(p).ok());
+    let bytes = match cached {
+        Some(bytes) => bytes,
+        None => {
+            let bytes = remote.image(id, max, video).map_err(|e| format!("{e:#}"))?;
+            if let Some(p) = &path {
+                std::fs::write(p, &bytes).ok();
+            }
+            bytes
+        }
+    };
+    starcore::image::load_from_memory(&bytes)
+        .map(|i| i.to_rgba8())
+        .map_err(|e| e.to_string())
+}
+/// PNG for a scene image, shrunk until it fits comfortably in a frame.
+fn full(image: &RgbaImage) -> Result<Full, String> {
+    use starcore::image::imageops::{resize, FilterType};
+    let mut img = image.clone();
+    loop {
+        let (_, png) = starcore::terminal_graphics::assets::encode_skin(&img).map_err(|e| e.to_string())?;
+        if png.len() <= 9_000_000 || img.width() < 400 {
+            return Ok(Full {
+                png: Arc::new(png),
+                size: img.dimensions(),
+            });
+        }
+        let (w, h) = (img.width() * 3 / 4, img.height() * 3 / 4);
+        img = resize(&img, w, h, FilterType::Triangle);
+    }
+}
+/// Copy the original to the cache and hand it to mpv, detached.
+fn play(remote: Option<&Remote>, dir: Option<&PathBuf>, id: i64, video: bool, tx: &Sender<Update>) -> Result<(), String> {
+    let (Some(remote), Some(dir)) = (remote, dir) else {
+        return Err("the demo has no files to play".into());
+    };
+    let path = if video {
+        let path = dir.join(format!("{id}.video"));
+        if !path.exists() {
+            tx.send(Update::Note("Downloading video…".into())).ok();
+            let bytes = remote.raw(id).map_err(|e| format!("{e:#}"))?;
+            let part = dir.join(format!("{id}.video.part"));
+            std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
+            std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+        }
+        path
+    } else {
+        let path = dir.join(format!("{id}-{FULL_MAX}.jpg"));
+        if !path.exists() {
+            fetch(remote, Some(dir), id, FULL_MAX, false)?;
+        }
+        path
+    };
+    let mut cmd = std::process::Command::new("mpv");
+    cmd.args(["--force-window=immediate", "--keep-open=yes", "--really-quiet"]);
+    if !video {
+        cmd.arg("--image-display-duration=inf");
+    }
+    cmd.arg("--")
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().map_err(|e| format!("mpv: {e}"))?;
+    // Reap it in the background so it never lingers as a zombie.
+    std::thread::spawn(move || child.wait().ok());
+    Ok(())
+}
+/// `$XDG_CACHE_HOME/starmessages/attachments/<host>`, private to the user.
+fn cache_dir(host: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    let safe: String = host
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' })
+        .collect();
+    let dir = base.join("starmessages").join("attachments").join(safe);
+    std::fs::create_dir_all(&dir).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let root = base.join("starmessages");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).ok();
+    }
+    Some(dir)
+}
+
+/// Follow the agent's change stream, reconnecting after a drop, until the
+/// worker goes away.
+fn stream(host: String, agent: String, requests: Sender<Request>) {
+    use std::io::BufRead;
+    let remote = Remote::new(&host);
+    loop {
+        if let Ok(mut child) = remote.watch(&agent) {
+            if requests.send(Request::Watching(true)).is_err() {
+                child.kill().ok();
+                return;
+            }
+            let out = child.stdout.take().expect("piped stdout");
+            for line in std::io::BufReader::new(out).lines() {
+                let Ok(line) = line else { break };
+                if line.starts_with("change") && requests.send(Request::Changed).is_err() {
+                    child.kill().ok();
+                    return;
+                }
+            }
+            child.kill().ok();
+            child.wait().ok();
+        }
+        if requests.send(Request::Watching(false)).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+fn run(remote: Remote, rx: Receiver<Request>, requests: Sender<Request>, tx: Sender<Update>) {
+    let step = |index: usize, done: bool, detail: String| {
+        tx.send(Update::Step {
+            index,
+            done,
+            detail,
+        })
+        .ok();
+    };
+    // Connect, retrying until it works so a sleeping Mac is not fatal.
+    loop {
+        step(0, false, remote.host().to_string());
+        match remote.hello() {
+            Ok(name) => {
+                step(0, true, name);
+                break;
+            }
+            Err(e) => {
+                tx.send(Update::Failed(format!("ssh {}: {e:#}", remote.host())))
+                    .ok();
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        }
+    }
+    step(1, false, String::new());
+    match remote.message_count() {
+        Ok(n) => step(1, true, format!("{} messages", group_digits(n))),
+        Err(e) => {
+            tx.send(Update::Failed(format!("chat.db: {e:#}"))).ok();
+            return;
+        }
+    }
+    step(2, false, String::new());
+    match remote.contacts() {
+        Ok(c) => {
+            step(2, true, format!("{} people", group_digits(c.len() as i64)));
+            tx.send(Update::Contacts(c)).ok();
+        }
+        Err(e) => {
+            // Conversations still work with raw numbers.
+            step(2, true, "unavailable".into());
+            tx.send(Update::Failed(format!("contacts: {e:#}"))).ok();
+        }
+    }
+    // The agent pushes changes and keeps the Mac awake on power. Without it
+    // everything still works by polling.
+    step(3, false, String::new());
+    let agent = match remote.install_agent() {
+        Ok(path) => {
+            step(3, true, "installed".into());
+            Some(path)
+        }
+        Err(e) => {
+            step(3, true, "unavailable: polling".into());
+            tx.send(Update::Failed(format!("Mac agent: {e:#}"))).ok();
+            None
+        }
+    };
+    // Reactions drive the Messages window, which needs Accessibility. The
+    // rest works without it, so a refusal only turns reactions off.
+    step(4, false, String::new());
+    match remote.accessibility() {
+        Ok(access) => {
+            let detail = if access == crate::mac::Access::Allowed { "allowed" } else { "off: see status bar" };
+            step(4, true, detail.into());
+            tx.send(Update::Access(access)).ok();
+        }
+        Err(e) => {
+            step(4, true, "unchecked".into());
+            tx.send(Update::Failed(format!("accessibility: {e:#}"))).ok();
+        }
+    }
+    step(5, false, String::new());
+    let mut open: Option<(String, Vec<i64>)> = None;
+    let mut token = String::new();
+    let refresh = |remote: &Remote, open: &Option<(String, Vec<i64>)>, token: &mut String| {
+        match remote.change_token() {
+            Ok(t) if t == *token => {
+                tx.send(Update::Synced).ok();
+                return;
+            }
+            Ok(t) => *token = t,
+            Err(e) => {
+                tx.send(Update::Failed(format!("{e:#}"))).ok();
+                return;
+            }
+        }
+        match remote.chats() {
+            Ok(rows) => {
+                tx.send(Update::Chats(rows)).ok();
+            }
+            Err(e) => {
+                token.clear();
+                tx.send(Update::Failed(format!("{e:#}"))).ok();
+                return;
+            }
+        }
+        if let Some((key, ids)) = open {
+            if let Ok(rows) = remote.thread(ids, THREAD_LIMIT) {
+                tx.send(Update::Thread(key.clone(), rows)).ok();
+            }
+        }
+        tx.send(Update::Synced).ok();
+    };
+    refresh(&remote, &open, &mut token);
+    let mut watching = false;
+    if let Some(agent) = agent {
+        let host = remote.host().to_string();
+        std::thread::Builder::new()
+            .name("starmessages-watch".into())
+            .spawn(move || stream(host, agent, requests))
+            .ok();
+    } else {
+        drop(requests);
+    }
+    step(5, true, "polling every 1.5 s".into());
+    let mut next = Instant::now() + POLL;
+    loop {
+        let wait = next.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(wait) {
+            Ok(Request::Open(key, ids)) => {
+                match remote.thread(&ids, THREAD_LIMIT) {
+                    Ok(rows) => {
+                        tx.send(Update::Thread(key.clone(), rows)).ok();
+                    }
+                    Err(e) => {
+                        tx.send(Update::Failed(format!("{e:#}"))).ok();
+                    }
+                }
+                open = Some((key, ids));
+            }
+            Ok(Request::Send {
+                local,
+                target,
+                text,
+                files,
+            }) => {
+                let error = remote.send(&target, &text, &files).err().map(|e| format!("{e:#}"));
+                match &error {
+                    None => tracing::info!(local, "message sent"),
+                    Some(e) => tracing::warn!(local, error = %e, "send failed"),
+                }
+                tx.send(Update::Sent { local, error }).ok();
+                // Messages writes the row a moment after osascript returns.
+                std::thread::sleep(Duration::from_millis(400));
+                refresh(&remote, &open, &mut token);
+                next = Instant::now() + if watching { SAFETY } else { POLL };
+            }
+            Ok(Request::React { target, guid, text, react, remove }) => {
+                let error = remote.react(&target, &text, &react, remove).err().map(|e| format!("{e:#}"));
+                if let Some(e) = &error {
+                    tracing::warn!(error = %e, "reaction failed");
+                }
+                tx.send(Update::Reacted { guid, error }).ok();
+                std::thread::sleep(Duration::from_millis(400));
+                refresh(&remote, &open, &mut token);
+                next = Instant::now() + if watching { SAFETY } else { POLL };
+            }
+            Ok(Request::Changed) => {
+                refresh(&remote, &open, &mut token);
+                next = Instant::now() + SAFETY;
+            }
+            Ok(Request::Watching(on)) => {
+                if on != watching {
+                    watching = on;
+                    let mode = if on { "pushed by the Mac agent" } else { "polling every 1.5 s" };
+                    tx.send(Update::Step { index: 5, done: true, detail: mode.into() }).ok();
+                }
+                // Catch anything that changed while the stream was down.
+                refresh(&remote, &open, &mut token);
+                next = Instant::now() + if watching { SAFETY } else { POLL };
+            }
+            Ok(Request::Refresh) => {
+                token.clear();
+                refresh(&remote, &open, &mut token);
+                next = Instant::now() + if watching { SAFETY } else { POLL };
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                refresh(&remote, &open, &mut token);
+                next = Instant::now() + if watching { SAFETY } else { POLL };
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+pub fn group_digits(n: i64) -> String {
+    let s = n.abs().to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 {
+        format!("-{out}")
+    } else {
+        out
+    }
+}

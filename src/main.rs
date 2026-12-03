@@ -1,0 +1,574 @@
+//! STAR/MESSAGES: Messages from a Mac, over SSH, in a STAR terminal app.
+mod app;
+mod attach;
+mod demo;
+mod draw;
+mod edit;
+mod mac;
+mod model;
+mod react;
+mod worker;
+
+use anyhow::{Context, Result};
+use app::App;
+use starcore::crossterm::event::KeyEvent;
+use starcore::native_surface::Surface;
+use starcore::ratatui::buffer::Buffer;
+use starcore::theme::{Theme, ThemeFile, BUILTINS};
+use starcore::ui::{
+    application::{Application, Host},
+    command::Command,
+    content::Content,
+    Event, Id, View,
+};
+
+const USAGE: &str = "starmessages [--host HOST] [--demo] [--cells]
+  --host HOST   ssh destination for the Mac (default: mac)
+  --demo        fictional conversations, no SSH
+  --cells       start in terminal cells instead of graphics
+  --check       test the Mac connection and queries (prints counts only)
+  --snapshot WxH OUT.png   render the demo to an image (graphics)
+  --cells-snapshot WxH     print the demo as terminal cells
+  --scroll N               snapshot the thread scrolled up N steps
+  --overlay tapbar|menu|emoji[:QUERY]|attach|drop   snapshot with an overlay open";
+
+impl Content for App {
+    fn cursors(&mut self, _frame: &starcore::ui::Frame) -> Vec<starcore::native_surface::CursorRegion> {
+        use starcore::native_surface::{Cursor, CursorRegion, PixelRect};
+        self.handle_zone()
+            .filter(|_| self.graphical)
+            .map(|[x, y, w, h]| CursorRegion { rect: PixelRect::new(x, y, w, h), cursor: Cursor::ColumnResize })
+            .into_iter()
+            .collect()
+    }
+    fn cells(&mut self, id: &Id, buf: &mut Buffer) -> bool {
+        match id.0.as_str() {
+            "chats" => draw::cell_chats(self, buf),
+            "thread" => draw::cell_thread(self, buf),
+            "footer" => draw::cell_footer(self, buf),
+            "composer" => draw::cell_composer(self, buf),
+            _ => false,
+        }
+    }
+    fn native(&mut self, id: &Id, size: [u16; 2]) -> Option<Surface> {
+        match id.0.as_str() {
+            "chats" => draw::native_chats(self, size),
+            "thread" => draw::native_thread(self, size),
+            "footer" => draw::native_footer(self, size),
+            "viewer" => draw::native_viewer(self, size),
+            "composer" => draw::native_composer(self, size),
+            _ => None,
+        }
+    }
+}
+
+impl Application for App {
+    fn effects(&mut self) -> Vec<starcore::terminal_graphics::protocol::ServerMessage> {
+        self.take_effects()
+    }
+    fn input(&mut self, input: starcore::terminal_graphics::protocol::Input) -> bool {
+        use starcore::terminal_graphics::protocol::Input;
+        match input {
+            Input::Osc72 { text } => self.drop_input(&text),
+            Input::Osc5522 { text } => self.clipboard_input(&text),
+            _ => false,
+        }
+    }
+    fn view(&self) -> View {
+        App::view(self)
+    }
+    fn commands(&self) -> Vec<Command> {
+        App::commands(self)
+    }
+    fn event(&mut self, event: Event) {
+        self.handle(event);
+    }
+    fn focus_request(&self) -> Option<Id> {
+        self.take_focus()
+    }
+    fn native_flat(&self) -> bool {
+        true
+    }
+    fn native_pane_border_pixels(&self) -> u16 {
+        1
+    }
+    fn native_font_size(&self) -> u16 {
+        12
+    }
+    fn native_monospace(&self) -> bool {
+        true
+    }
+    fn intercept_key(&mut self, key: KeyEvent) -> bool {
+        self.intercept(key)
+    }
+    fn attached(&mut self) {
+        self.frontend_attached();
+    }
+    fn intercept_paste(&mut self, text: &str) -> bool {
+        self.paste(text)
+    }
+    fn intercept_mouse(&mut self, event: starcore::crossterm::event::MouseEvent) -> bool {
+        self.mouse(event)
+    }
+    fn layout(&mut self, frame: &starcore::ui::Frame) {
+        App::layout(self, frame);
+    }
+    fn cancel_pointer(&mut self) {
+        self.dragging = false;
+    }
+    fn presentation(&mut self, cells: bool) {
+        if cells && self.viewer.is_some() {
+            self.close_viewer();
+        }
+        self.graphical = !cells;
+        self.rev = self.rev.wrapping_add(1);
+    }
+    fn tick(&mut self) -> bool {
+        App::tick(self)
+    }
+    fn closed(&self) -> bool {
+        App::closed(self)
+    }
+}
+
+fn theme() -> Result<Theme> {
+    let builtin = BUILTINS
+        .iter()
+        .find(|b| b.id == "kanagawa")
+        .unwrap_or(&BUILTINS[0]);
+    let mut theme = Theme::resolve(&ThemeFile::parse(builtin.toml)?);
+    // Match the drawn surfaces so CORE chrome (fields, help) sits in the design.
+    let bg = theme.bg;
+    theme.status_bg = bg;
+    theme.row_bg = bg;
+    Ok(theme)
+}
+
+struct Args {
+    host: Option<String>,
+    cells: bool,
+    snapshot: Option<(u16, u16, Option<String>)>,
+    scroll: u32,
+    overlay: Option<String>,
+    open: Option<String>,
+    expand: bool,
+    compose: Option<String>,
+    check: bool,
+}
+
+fn args() -> Result<Args> {
+    let mut out = Args {
+        host: Some("mac".into()),
+        cells: false,
+        snapshot: None,
+        scroll: 0,
+        overlay: None,
+        open: None,
+        expand: false,
+        compose: None,
+        check: false,
+    };
+    let mut it = std::env::args().skip(1);
+    let size = |s: Option<String>| -> Result<(u16, u16)> {
+        let s = s.context("missing WxH")?;
+        let (w, h) = s.split_once('x').context("size must be WxH")?;
+        Ok((w.parse()?, h.parse()?))
+    };
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--host" => out.host = Some(it.next().context("--host needs a value")?),
+            "--demo" => out.host = None,
+            "--overlay" => out.overlay = it.next(),
+            "--scroll" => out.scroll = it.next().context("--scroll needs N")?.parse()?,
+            "--cells" => out.cells = true,
+            "--open" => out.open = it.next(),
+            "--expand" => out.expand = true,
+            "--compose" => out.compose = it.next(),
+            "--check" => out.check = true,
+            "--snapshot" => {
+                let (w, h) = size(it.next())?;
+                out.snapshot = Some((w, h, Some(it.next().context("--snapshot needs OUT.png")?)));
+                out.host = None;
+            }
+            "--cells-snapshot" => {
+                let (w, h) = size(it.next())?;
+                out.snapshot = Some((w, h, None));
+                out.host = None;
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            other => anyhow::bail!("unknown argument {other:?}\n{USAGE}"),
+        }
+    }
+    Ok(out)
+}
+
+/// Offline rendering of the demo for checking against the approved design.
+fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: bool, compose: Option<String>, scroll: u32, overlay: Option<String>) -> Result<()> {
+    use starcore::ui::{command::Registry, Runtime};
+    let mut app = App::new(None);
+    app.settle();
+    if let Some(key) = open {
+        match key.as_str() {
+            "new" => app.handle(Event::Command("new".into())),
+            key => app.open_key(key),
+        }
+    } else {
+        app.open_first();
+    }
+    app.graphical = out.is_some();
+    app.scroll = scroll;
+    if let Some(text) = compose {
+        app.composer.insert(&text.replace("\\n", "\n"));
+        app.handle(Event::Focused("composer".into()));
+    }
+    // Files waiting to send, or a drag over the window.
+    match overlay.as_deref() {
+        Some("attach") => {
+            for (name, bytes) in [("Itinerary.pdf", 184_000), ("Pasted image.png", 2_300_000), ("Notes.txt", 900)] {
+                app.attachments.push(attach::stage(&vec![0; bytes], name).map_err(anyhow::Error::msg)?);
+            }
+            app.handle(Event::Focused("composer".into()));
+        }
+        Some("drop") => app.drop_hover = true,
+        _ => {}
+    }
+    let mut ui = Runtime::new(app.view(), Registry::new(app.commands())?, theme()?)?;
+    ui.native_flat(true);
+    ui.native_pane_border_pixels(1);
+    ui.native_font_size(12);
+    ui.native_monospace(true);
+    if let Some(id) = app.take_focus() {
+        ui.request_focus(id)?;
+    }
+    if app.focused == "composer" {
+        ui.request_focus("composer".into())?;
+    }
+    match out {
+        Some(path) => {
+            let viewport = starcore::terminal_graphics::Viewport {
+                columns: w / 8,
+                rows: h / 24,
+                width: u32::from(w),
+                height: u32::from(h),
+                generation: 1,
+            };
+            // Twice: the first pass teaches the app its scale and list size.
+            ui.render_scene_with(viewport, false, &mut app)?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while app.images.values().any(|i| matches!(i, app::Img::Loading))
+                && std::time::Instant::now() < deadline
+            {
+                app.tick();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if expand {
+                app.handle(Event::Command("open-media".into()));
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while app.viewer_picture().is_none() && std::time::Instant::now() < deadline {
+                    app.tick();
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            if let Some(o) = &overlay {
+                // A bubble from the first pass: the newest incoming one.
+                let guid = app.thread.iter().rev().find(|m| !m.from_me && !m.text().is_empty()).map(|m| m.guid.clone());
+                match o.split_once(':').map_or((o.as_str(), ""), |(a, b)| (a, b)) {
+                    ("tapbar", _) => app.open_tapbar(guid.unwrap_or_default(), false),
+                    ("menu", _) => app.open_tapbar(guid.unwrap_or_default(), true),
+                    ("emoji", q) => {
+                        app.toggle_picker(react::Target::Composer);
+                        if let Some(p) = app.picker.as_mut() {
+                            p.query = q.into();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ui.update(app.view(), Registry::new(app.commands())?)?;
+            ui.render_scene_with(viewport, false, &mut app)?;
+            if let Some(frame) = ui.current_frame() {
+                app.layout(frame);
+            }
+            let mut scene = ui.render_scene_with(viewport, false, &mut app)?;
+            if let Some(p) = picture(&app, ui.current_frame(), viewport) {
+                scene.components.push(p);
+            }
+            starcore::terminal_graphics::renderer::render_reference(&scene)?.save(&path)?;
+            println!("{path}");
+        }
+        None => {
+            let vp = starcore::ui::Viewport::cells(w, h);
+            ui.render_cells_with(vp, &mut app)?;
+            let buf = ui.render_cells_with(vp, &mut app)?;
+            for y in 0..h {
+                let line: String = (0..w)
+                    .map(|x| buf.cell((x, y)).map(|c| c.symbol().to_string()).unwrap_or_default())
+                    .collect();
+                println!("{}", line.trim_end());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let first = std::env::args().nth(1);
+    // CORE's relay re-executes the binary with its own flags.
+    let relay = first.as_deref().is_some_and(|s| {
+        matches!(s, "--serve" | "--graphical-relay" | "--sessions" | "--attach")
+    });
+    let paths = starcore::paths::Paths::new(
+        "starmessages",
+        "STARMESSAGES_DIR",
+        "STARMESSAGES_CONFIG_DIR",
+    );
+    if relay {
+        return graphical(&paths, false);
+    }
+    let args = args()?;
+    if args.check {
+        return check(&args.host.unwrap_or_else(|| "mac".into()));
+    }
+    if let Some((w, h, out)) = args.snapshot {
+        return snapshot(w, h, out, args.open, args.expand, args.compose, args.scroll, args.overlay);
+    }
+    if args.cells {
+        let _logging = starcore::logging::init(&paths, true)?;
+        return Host::new(App::new(args.host), theme()?)?.run_cells();
+    }
+    graphical(&paths, args.cells)
+}
+
+fn graphical(paths: &starcore::paths::Paths, cells: bool) -> Result<()> {
+    use starcore::terminal_graphics::{application::Application as Native, client::PresentationPreference};
+    let _logging = starcore::logging::init(paths, true)?;
+    Native::new("starmessages")?
+        .with_presentation(PresentationPreference {
+            cells,
+            path: paths.config_dir()?.join("presentation.toml"),
+        })
+        .with_terminal_events(terminal_event)
+        .with_paste_events()
+        .run(|domain| {
+            let mut host = Some("mac".to_string());
+            let mut it = domain.iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--host" => host = it.next().cloned(),
+                    "--demo" => host = None,
+                    _ => {}
+                }
+            }
+            let mut app = App::new(host);
+            app.graphical = true;
+            Ok(Shell { host: Host::new(app, theme()?)? })
+        })
+}
+
+/// Terminal messages CORE does not read itself: file drops (OSC 72) and
+/// paste events (OSC 5522).
+fn terminal_event(event: &starcore::crossterm::event::Event) -> Option<starcore::terminal_graphics::protocol::Input> {
+    use starcore::crossterm::event::Event;
+    use starcore::terminal_graphics::protocol::Input;
+    match event {
+        Event::Osc72(text) => Some(Input::Osc72 { text: text.clone() }),
+        Event::Osc5522(text) => Some(Input::Osc5522 { text: text.clone() }),
+        _ => None,
+    }
+}
+
+/// CORE's host plus the viewer's picture: a scene image laid over the
+/// viewer's surface, so a large photo never uses the skin budget.
+struct Shell {
+    host: Host<App>,
+}
+
+fn picture(
+    app: &App,
+    frame: Option<&starcore::ui::Frame>,
+    viewport: starcore::terminal_graphics::protocol::Viewport,
+) -> Option<starcore::terminal_graphics::protocol::Component> {
+        use starcore::terminal_graphics::protocol::{Component, ImageScale, Rect};
+        let (id, full) = app.viewer_picture()?;
+        let frame = frame?;
+        let place = frame.get(&Id::from("viewer"))?;
+        let [bx, by, bw, bh] = app.viewer_box;
+        let fw = f32::from(frame.viewport.width.max(1));
+        let fh = f32::from(frame.viewport.height.max(1));
+        let (cols, rows) = (f32::from(viewport.columns), f32::from(viewport.rows));
+        // Pixels → cells, rounding inward so the picture stays inside its box.
+        let x0 = ((f32::from(place.area.x) + bx) / fw * cols).ceil();
+        let y0 = ((f32::from(place.area.y) + by) / fh * rows).ceil();
+        let x1 = ((f32::from(place.area.x) + bx + bw) / fw * cols).floor();
+        let y1 = ((f32::from(place.area.y) + by + bh) / fh * rows).floor();
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some(Component::Image {
+            rect: Rect {
+                x: x0 as u16,
+                y: y0 as u16,
+                width: (x1 - x0) as u16,
+                height: (y1 - y0) as u16,
+            },
+            id: format!("starmessages-{id}-{}x{}", full.size.0, full.size.1),
+            png: Some(full.png.as_ref().clone()),
+            scale: ImageScale::Smooth,
+            zoom: 100,
+        })
+}
+
+impl starcore::terminal_graphics::session::Controller for Shell {
+    fn tick(&mut self) {
+        self.host.tick()
+    }
+    fn frame_interval(&self) -> std::time::Duration {
+        self.host.frame_interval()
+    }
+    fn tick_interval(&self) -> std::time::Duration {
+        self.host.tick_interval()
+    }
+    fn scene_dirty(&self) -> bool {
+        self.host.scene_dirty()
+    }
+    fn attached(&mut self) {
+        self.host.attached()
+    }
+    fn capabilities(&mut self, c: starcore::terminal_graphics::capabilities::Capabilities) {
+        self.host.capabilities(c)
+    }
+    fn supports_presentation_switch(&self) -> bool {
+        self.host.supports_presentation_switch()
+    }
+    fn presentation(&mut self, cells: bool) {
+        self.host.presentation(cells)
+    }
+    fn detached(&mut self) {
+        self.host.detached()
+    }
+    fn output_pending(&mut self, pending: bool) {
+        self.host.output_pending(pending)
+    }
+    fn scene(&mut self, viewport: starcore::terminal_graphics::protocol::Viewport) -> starcore::terminal_graphics::protocol::Scene {
+        let mut scene = self.host.scene(viewport);
+        if let Some(picture) = picture(self.host.app(), self.host.frame(), viewport) {
+            scene.components.push(picture);
+        }
+        scene
+    }
+    fn input(&mut self, input: starcore::terminal_graphics::protocol::Input) {
+        self.host.input(input);
+        // Text read through a paste event goes on as an ordinary paste, so
+        // every field takes it as before.
+        if let Some(text) = self.host.app_mut().reinject.take() {
+            self.host.input(starcore::terminal_graphics::protocol::Input::Paste { text });
+        }
+    }
+    fn export(&mut self, m: starcore::terminal_graphics::exports::ToHost) {
+        self.host.export(m)
+    }
+    fn media(&mut self, m: starcore::terminal_graphics::media::ToHost) {
+        self.host.media(m)
+    }
+    fn frontend_action(&mut self, m: starcore::terminal_graphics::frontend_actions::ToHost) {
+        self.host.frontend_action(m)
+    }
+    fn media_chunks(&mut self) -> Vec<starcore::terminal_graphics::protocol::ServerMessage> {
+        self.host.media_chunks()
+    }
+    fn lossless_canvas(&self, stream: &str) -> bool {
+        self.host.lossless_canvas(stream)
+    }
+    fn live_frames(&mut self) -> Vec<starcore::terminal_graphics::live_canvas::Update> {
+        self.host.live_frames()
+    }
+    fn effects(&mut self) -> Vec<starcore::terminal_graphics::protocol::ServerMessage> {
+        self.host.effects()
+    }
+    fn failure(&self) -> Option<&str> {
+        self.host.failure()
+    }
+    fn closed(&self) -> bool {
+        self.host.closed()
+    }
+    fn shutdown(&mut self) {
+        self.host.shutdown()
+    }
+}
+
+/// Exercise every query against the Mac, reporting counts only.
+fn check(host: &str) -> Result<()> {
+    let remote = mac::Remote::new(host);
+    let t = std::time::Instant::now();
+    let lap = |label: &str, detail: String| println!("{label:<10} {detail:<28} {:>6} ms", t.elapsed().as_millis());
+    lap("ssh", format!("{} chars of hostname", remote.hello()?.len()));
+    lap("chat.db", format!("{} messages", remote.message_count()?));
+    let contacts = remote.contacts()?;
+    lap("contacts", format!("{} people", contacts.len()));
+    let rows = remote.chats()?;
+    let with_preview = rows.iter().filter(|r| !r.preview.is_empty()).count();
+    lap("chats", format!("{} rows, {} with preview", rows.len(), with_preview));
+    let convos = model::merge(rows, &contacts);
+    let named = convos.iter().filter(|c| c.title.chars().any(char::is_alphabetic)).count();
+    lap("convos", format!("{} merged, {} named", convos.len(), named));
+    if let Some(c) = convos.first() {
+        let raw = remote.thread(&c.chat_ids, 400)?;
+        let thread = model::build_thread(raw, &contacts);
+        let text = thread.iter().filter(|m| !m.text().is_empty()).count();
+        lap("thread", format!("{} messages, {} with text", thread.len(), text));
+    }
+    let photo = convos.iter().take(25).find_map(|c| {
+        let raw = remote.thread(&c.chat_ids, 200).ok()?;
+        raw.into_iter().rev().flat_map(|m| m.attachments).find(|a| a.is_image() && a.id > 0)
+    });
+    match photo {
+        Some(a) => match remote.image(a.id, 720, false) {
+            Ok(jpeg) => {
+                let img = starcore::image::load_from_memory(&jpeg)?;
+                lap("photo", format!("{} KB jpeg, {}x{}", jpeg.len() / 1024, img.width(), img.height()));
+            }
+            Err(e) => lap("photo", format!("failed: {e:#}")),
+        },
+        None => lap("photo", "none in recent threads".into()),
+    }
+    let video = convos.iter().take(40).find_map(|c| {
+        let raw = remote.thread(&c.chat_ids, 300).ok()?;
+        raw.into_iter().rev().flat_map(|m| m.attachments).find(|a| a.is_video() && a.id > 0)
+    });
+    match video {
+        Some(a) => match remote.image(a.id, 720, true) {
+            Ok(jpeg) => {
+                let img = starcore::image::load_from_memory(&jpeg)?;
+                lap("poster", format!("{} KB jpeg, {}x{}", jpeg.len() / 1024, img.width(), img.height()));
+            }
+            Err(e) => lap("poster", format!("failed: {e:#}")),
+        },
+        None => lap("poster", "no video in recent threads".into()),
+    }
+    lap("token", format!("{} chars", remote.change_token()?.len()));
+    // The setup steps the app runs: agent, keep-awake, reactions, push.
+    match remote.install_agent() {
+        Ok(agent) => {
+            lap("agent", format!("installed, {} char path", agent.len()));
+            lap("awake", remote.awake_status().unwrap_or_else(|e| format!("unknown: {e:#}")));
+            let mut child = remote.watch(&agent)?;
+            let mut out = std::io::BufReader::new(child.stdout.take().context("watch stdout")?);
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut out, &mut line)?;
+            let kind = line.split_whitespace().next().unwrap_or("nothing").to_string();
+            drop(child.stdin.take());
+            child.wait().ok();
+            lap("push", format!("first line: {kind}"));
+        }
+        Err(e) => lap("agent", format!("failed: {e:#}")),
+    }
+    match remote.accessibility() {
+        Ok(mac::Access::Allowed) => lap("reactions", "allowed".into()),
+        Ok(other) => lap("reactions", format!("off: {}", other.advice())),
+        Err(e) => lap("reactions", format!("unknown: {e:#}")),
+    }
+    Ok(())
+}

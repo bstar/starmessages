@@ -1,0 +1,6 @@
+target/
+/result
+/result-*
+.direnv/
+# A local starcore checkout override while developing. Never committed.
+/.cargo/config.toml
