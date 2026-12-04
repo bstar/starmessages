@@ -54,6 +54,8 @@ pub enum Update {
         detail: String,
     },
     Contacts(Contacts),
+    /// Contact photos, each with the handles of its card.
+    Photos(Vec<(Vec<String>, Arc<starcore::image::RgbaImage>)>),
     Chats(Vec<ChatRow>),
     Thread(String, Vec<RawMessage>),
     Sent {
@@ -71,6 +73,8 @@ pub enum Update {
     Image(i64, Result<Arc<RgbaImage>, String>),
     /// A large version for the viewer, already PNG-encoded for the frontend.
     Full(i64, Result<Full, String>),
+    /// A video's original file, downloaded for playing in the viewer.
+    Video(i64, Result<PathBuf, String>),
     /// One line for the status bar.
     Note(String),
     /// Whether reactions can drive Messages on the Mac.
@@ -90,6 +94,10 @@ pub enum Media {
     Full { id: i64, video: bool },
     /// Fetch the original file and open it in mpv.
     Play { id: i64, video: bool },
+    /// Fetch a video's original file to play it in the viewer.
+    Video { id: i64 },
+    /// Contact photos from the address book.
+    Photos,
 }
 
 pub struct Channels {
@@ -155,6 +163,24 @@ fn media_loop(host: Option<String>, rx: Receiver<Media>, tx: Sender<Update>) {
                 };
                 Update::Full(id, image.and_then(|i| full(&i)))
             }
+            Media::Photos => Update::Photos(match &remote {
+                None => crate::demo::faces(),
+                Some(remote) => remote
+                    .contact_photos()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|(handles, jpeg)| {
+                        Some((handles, Arc::new(face_square(&starcore::image::load_from_memory(&jpeg).ok()?))))
+                    })
+                    .collect(),
+            }),
+            Media::Video { id } => Update::Video(
+                id,
+                match (&remote, &dir) {
+                    (Some(remote), Some(dir)) => video_file(remote, dir, id, &tx),
+                    _ => Err("the demo has no videos to play".into()),
+                },
+            ),
             Media::Play { id, video } => Update::Note(match play(remote.as_ref(), dir.as_ref(), id, video, &tx) {
                 Ok(()) => String::new(),
                 Err(e) => format!("Could not open it: {e}"),
@@ -205,15 +231,7 @@ fn play(remote: Option<&Remote>, dir: Option<&PathBuf>, id: i64, video: bool, tx
         return Err("the demo has no files to play".into());
     };
     let path = if video {
-        let path = dir.join(format!("{id}.video"));
-        if !path.exists() {
-            tx.send(Update::Note("Downloading video…".into())).ok();
-            let bytes = remote.raw(id).map_err(|e| format!("{e:#}"))?;
-            let part = dir.join(format!("{id}.video.part"));
-            std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
-            std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
-        }
-        path
+        video_file(remote, dir, id, tx)?
     } else {
         let path = dir.join(format!("{id}-{FULL_MAX}.jpg"));
         if !path.exists() {
@@ -235,6 +253,18 @@ fn play(remote: Option<&Remote>, dir: Option<&PathBuf>, id: i64, video: bool, tx
     // Reap it in the background so it never lingers as a zombie.
     std::thread::spawn(move || child.wait().ok());
     Ok(())
+}
+/// A video's original file, copied once into the cache.
+fn video_file(remote: &Remote, dir: &std::path::Path, id: i64, tx: &Sender<Update>) -> Result<PathBuf, String> {
+    let path = dir.join(format!("{id}.video"));
+    if !path.exists() {
+        tx.send(Update::Note("Downloading video…".into())).ok();
+        let bytes = remote.raw(id).map_err(|e| format!("{e:#}"))?;
+        let part = dir.join(format!("{id}.video.part"));
+        std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
 }
 /// `$XDG_CACHE_HOME/starmessages/attachments/<host>`, private to the user.
 fn cache_dir(host: &str) -> Option<PathBuf> {
@@ -485,4 +515,12 @@ pub fn group_digits(n: i64) -> String {
     } else {
         out
     }
+}
+
+/// A contact photo cut to a centred square no larger than 192 pixels, so a
+/// full-size picture from the address book does not stay in memory.
+fn face_square(img: &starcore::image::DynamicImage) -> starcore::image::RgbaImage {
+    let side = img.width().min(img.height()).max(1);
+    let square = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+    square.resize_exact(side.min(192), side.min(192), starcore::image::imageops::FilterType::Triangle).to_rgba8()
 }

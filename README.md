@@ -2,11 +2,11 @@
 
 Read and send Messages (iMessage and SMS) from a Mac, over SSH, in a terminal.
 Built on [STAR/CORE](https://github.com/bstar/starcore): in Kitty it draws
-real chat bubbles, photos and video posters; anywhere else it runs in terminal
-cells.
+real chat bubbles and photos, and plays videos in the window; anywhere else it
+runs in terminal cells and hands videos to mpv.
 
 - Conversations, threads, photos and videos from the Mac's `chat.db`, with
-  contact names from its address book.
+  contact names and photos from its address book.
 - Live updates pushed from a small agent on the Mac, which also keeps it awake
   while on power.
 - Send text, emoji and files. Drag files onto the window (Kitty 0.47+), or

@@ -253,6 +253,53 @@ printf '%s
         Ok(contacts)
     }
 
+    /// Contact photos from the address book: each picture (usually a JPEG
+    /// thumbnail) with the phone numbers and email addresses of its card.
+    pub fn contact_photos(&self) -> Result<Vec<(Vec<String>, Vec<u8>)>> {
+        let sql = "SELECT 'P', Z_PK, hex(ZTHUMBNAILIMAGEDATA) FROM ZABCDRECORD WHERE ZTHUMBNAILIMAGEDATA IS NOT NULL; \
+            SELECT 'H', p.ZOWNER, p.ZFULLNUMBER FROM ZABCDPHONENUMBER p JOIN ZABCDRECORD r ON r.Z_PK = p.ZOWNER WHERE r.ZTHUMBNAILIMAGEDATA IS NOT NULL AND p.ZFULLNUMBER IS NOT NULL; \
+            SELECT 'H', e.ZOWNER, e.ZADDRESS FROM ZABCDEMAILADDRESS e JOIN ZABCDRECORD r ON r.Z_PK = e.ZOWNER WHERE r.ZTHUMBNAILIMAGEDATA IS NOT NULL AND e.ZADDRESS IS NOT NULL;";
+        let script = format!(
+            "AB=\"$HOME/Library/Application Support/AddressBook\"\nfor f in \"$AB/AddressBook-v22.abcddb\" \"$AB\"/Sources/*/AddressBook-v22.abcddb; do\n  [ -f \"$f\" ] || continue\n  printf 'D\\037%s\\036' \"$(dirname \"$f\")\"\n  /usr/bin/sqlite3 -readonly -ascii \"$f\" \"{sql}\" 2>/dev/null\ndone\nexit 0\n"
+        );
+        let mut cards = parse_photos(&self.sh(&script)?);
+        // Larger pictures live beside the database, named by the record.
+        let external: Vec<(usize, &str)> = cards
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, p))| match p {
+                Picture::File(path) => Some((i, path.as_str())),
+                Picture::Data(_) => None,
+            })
+            .collect();
+        let mut files: std::collections::HashMap<usize, Vec<u8>> = std::collections::HashMap::new();
+        if !external.is_empty() {
+            let mut script = String::new();
+            for (i, path) in &external {
+                let q = format!("'{}'", path.replace('\'', "'\\''"));
+                script += &format!(
+                    "if [ -f {q} ] && [ $(stat -f%z {q}) -le 8000000 ]; then printf 'F\\037{i}\\037'; xxd -p {q} | tr -d '\\n'; printf '\\036'; fi\n"
+                );
+            }
+            script += "exit 0\n";
+            for record in self.sh(&script)?.split('\u{1e}') {
+                if let ["F", i, hex] = record.split('\u{1f}').collect::<Vec<_>>().as_slice() {
+                    if let (Ok(i), Some(bytes)) = (i.parse(), unhex(hex.trim())) {
+                        files.insert(i, bytes);
+                    }
+                }
+            }
+        }
+        Ok(cards
+            .drain(..)
+            .enumerate()
+            .filter_map(|(i, (handles, p))| match p {
+                Picture::Data(bytes) => Some((handles, bytes)),
+                Picture::File(_) => files.remove(&i).map(|bytes| (handles, bytes)),
+            })
+            .collect())
+    }
+
     pub fn chats(&self) -> Result<Vec<ChatRow>> {
         let rows = self.query(
             "SELECT c.ROWID AS id, c.guid, c.chat_identifier AS ident, coalesce(c.display_name,'') AS name,
@@ -653,5 +700,94 @@ mod tests {
         assert_eq!(super::base64(b"fo"), "Zm8=");
         assert_eq!(super::base64(b"foo"), "Zm9v");
         assert_eq!(super::base64("it’s".as_bytes()), "aXTigJlz");
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Picture {
+    Data(Vec<u8>),
+    /// Stored outside the database, at this path on the Mac.
+    File(String),
+}
+
+/// Photo rows from `contact_photos`: a `D` record (the database's folder)
+/// starts each database, then `P` (card, hex picture) and `H` (card, handle)
+/// records. Cards with no handle are dropped.
+fn parse_photos(out: &str) -> Vec<(Vec<String>, Picture)> {
+    use std::collections::HashMap;
+    let mut cards: HashMap<(usize, String), (Vec<String>, Option<Picture>)> = HashMap::new();
+    let mut dirs: Vec<&str> = Vec::new();
+    for record in out.split('\u{1e}') {
+        let f: Vec<&str> = record.trim_matches('\n').split('\u{1f}').collect();
+        let db = dirs.len();
+        match f.as_slice() {
+            ["D", dir] => dirs.push(dir),
+            ["P", id, hex] if db > 0 => {
+                let Some(bytes) = unhex(hex.trim()) else { continue };
+                let picture = match bytes.split_first() {
+                    // The address book marks a picture kept inline with a 1,
+                    // and one kept as a file with a 2 and the file's name.
+                    Some((1, rest)) => Picture::Data(rest.to_vec()),
+                    Some((2, rest)) => {
+                        let name: String = String::from_utf8_lossy(rest).trim_end_matches('\0').to_string();
+                        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                            continue;
+                        }
+                        Picture::File(format!("{}/.AddressBook-v22_SUPPORT/_EXTERNAL_DATA/{name}", dirs[db - 1]))
+                    }
+                    _ => Picture::Data(bytes),
+                };
+                cards.entry((db, id.to_string())).or_default().1 = Some(picture);
+            }
+            ["H", id, handle] if db > 0 && !handle.trim().is_empty() => {
+                cards.entry((db, id.to_string())).or_default().0.push(handle.trim().to_string());
+            }
+            _ => {}
+        }
+    }
+    cards
+        .into_values()
+        .filter_map(|(h, p)| Some((h, p?)))
+        .filter(|(h, p)| !h.is_empty() && *p != Picture::Data(Vec::new()))
+        .collect()
+}
+
+fn unhex(hex: &str) -> Option<Vec<u8>> {
+    hex.len().is_multiple_of(2).then_some(())?;
+    (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect()
+}
+
+#[cfg(test)]
+mod photo_tests {
+    use super::Picture;
+
+    #[test]
+    fn photo_rows_pair_each_card_with_its_handles() {
+        let file = "2D".to_string() + &"41".repeat(36) + "00"; // 2, then "AAA…A", NUL
+        let out = format!(
+            "D\u{1f}/ab\u{1e}P\u{1f}7\u{1f}01FFD8FF\u{1e}H\u{1f}7\u{1f}+15550100001\u{1e}H\u{1f}7\u{1f}a@example.com\u{1e}H\u{1f}9\u{1f}+15550100002\u{1e}\
+             D\u{1f}/ab/Sources/S\u{1e}P\u{1f}7\u{1f}{}\u{1e}H\u{1f}7\u{1f}b@example.com\u{1e}P\u{1f}8\u{1f}FFD8\u{1e}",
+            file.replacen("2D", "02", 1)
+        );
+        let mut photos = super::parse_photos(&out);
+        photos.sort_by_key(|p| p.0.len());
+        assert_eq!(photos.len(), 2, "a card without handles, or a handle without a photo, is dropped");
+        assert_eq!(photos[0].0, vec!["b@example.com".to_string()]);
+        assert_eq!(photos[0].1, Picture::File(format!("/ab/Sources/S/.AddressBook-v22_SUPPORT/_EXTERNAL_DATA/{}", "A".repeat(36))));
+        assert_eq!(photos[1].0, vec!["+15550100001".to_string(), "a@example.com".into()]);
+        assert_eq!(photos[1].1, Picture::Data(vec![0xFF, 0xD8, 0xFF]));
+    }
+}
+
+#[cfg(test)]
+mod live_photo_check {
+    /// Run with `cargo test -- --ignored live_photo_counts`: counts only.
+    #[test]
+    #[ignore]
+    fn live_photo_counts() {
+        let photos = super::Remote::new("mac").contact_photos().unwrap();
+        let decoded = photos.iter().filter(|(_, j)| starcore::image::load_from_memory(j).is_ok()).count();
+        let handles: usize = photos.iter().map(|(h, _)| h.len()).sum();
+        eprintln!("cards {} decoded {} handles {}", photos.len(), decoded, handles);
     }
 }

@@ -287,3 +287,22 @@ pub fn photo(id: i64) -> starcore::image::RgbaImage {
         starcore::image::Rgba([c[0], c[1], c[2], 255])
     })
 }
+
+/// Made-up contact photos for the demo: a head and shoulders on a colour.
+pub fn faces() -> Vec<(Vec<String>, std::sync::Arc<starcore::image::RgbaImage>)> {
+    let portrait = |bg: [u8; 3], skin: [u8; 3], hair: [u8; 3], shirt: [u8; 3]| {
+        starcore::image::RgbaImage::from_fn(160, 160, |x, y| {
+            let (fx, fy) = (x as f32 / 160.0, y as f32 / 160.0);
+            let head = ((fx - 0.5).powi(2) / 0.03 + (fy - 0.42).powi(2) / 0.045) < 1.0;
+            let hair_top = ((fx - 0.5).powi(2) / 0.045 + (fy - 0.36).powi(2) / 0.05) < 1.0 && fy < 0.36;
+            let body = ((fx - 0.5).powi(2) / 0.12 + (fy - 1.05).powi(2) / 0.11) < 1.0;
+            let shade = 1.0 - fy * 0.25;
+            let c = if hair_top { hair } else if head { skin } else if body { shirt } else { bg.map(|v| (v as f32 * shade) as u8) };
+            starcore::image::Rgba([c[0], c[1], c[2], 255])
+        })
+    };
+    vec![
+        (vec![MAYA.into()], std::sync::Arc::new(portrait([0x7a, 0xa8, 0xc9], [0xe8, 0xc0, 0x9e], [0x2b, 0x1d, 0x16], [0xd2, 0x5c, 0x4a]))),
+        (vec![LENA.into()], std::sync::Arc::new(portrait([0xb3, 0xa6, 0xd9], [0xf1, 0xd2, 0xb4], [0x8a, 0x5a, 0x2e], [0x3c, 0x6e, 0x5a]))),
+    ]
+}

@@ -7,6 +7,11 @@ description = "STAR/MESSAGES — read and send Messages (iMessage and SMS) from 
 license = "GPL-3.0-only"
 publish = false
 
+[features]
+default = ["gpu-renderer"]
+# Paint frames on the GPU (Vello on wgpu), falling back to the CPU renderer.
+gpu-renderer = ["starcore/gpu-renderer"]
+
 [dependencies]
 anyhow = "1"
 jiff = "0.2.38"
@@ -14,7 +19,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
 unicode-width = "0.2"
-starcore = { git = "https://github.com/bstar/starcore", tag = "v0.27.0", version = "0.27", default-features = false, features = ["terminal-graphics", "image"] }
+starcore = { git = "https://github.com/bstar/starcore", tag = "v0.27.0", version = "0.27", default-features = false, features = ["terminal-graphics", "image", "media"] }
 emojis = "0.9.1"
 
 # Crossterm 0.29.0 underflows on zero mouse/cursor coordinates, so this is

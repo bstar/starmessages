@@ -98,6 +98,15 @@ impl Application for App {
     fn native_monospace(&self) -> bool {
         true
     }
+    fn native_sans(&self) -> bool {
+        true
+    }
+    fn native_window_radius(&self) -> u16 {
+        crate::draw::WINDOW_RADIUS
+    }
+    fn native_indicator_in(&self) -> Option<String> {
+        Some("footer".into())
+    }
     fn intercept_key(&mut self, key: KeyEvent) -> bool {
         self.intercept(key)
     }
@@ -115,6 +124,19 @@ impl Application for App {
     }
     fn cancel_pointer(&mut self) {
         self.dragging = false;
+    }
+    fn capabilities(&mut self, c: starcore::terminal_graphics::capabilities::Capabilities) {
+        self.media_capabilities(c.video, c.local_media);
+    }
+    fn media(&mut self, message: starcore::terminal_graphics::media::ToHost) -> bool {
+        self.media_input(message)
+    }
+    fn media_chunks(&mut self) -> Vec<starcore::terminal_graphics::protocol::ServerMessage> {
+        App::media_chunks(self)
+    }
+    fn detached(&mut self) {
+        // The frontend's player went with it; start again on the next play.
+        self.video = None;
     }
     fn presentation(&mut self, cells: bool) {
         if cells && self.viewer.is_some() {
@@ -240,6 +262,9 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
     ui.native_pane_border_pixels(1);
     ui.native_font_size(12);
     ui.native_monospace(true);
+    ui.native_sans(true);
+    ui.native_window_radius(draw::WINDOW_RADIUS);
+    ui.native_indicator_in(Some("footer"));
     if let Some(id) = app.take_focus() {
         ui.request_focus(id)?;
     }
@@ -258,7 +283,7 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
             // Twice: the first pass teaches the app its scale and list size.
             ui.render_scene_with(viewport, false, &mut app)?;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while app.images.values().any(|i| matches!(i, app::Img::Loading))
+            while (app.photos_pending || app.images.values().any(|i| matches!(i, app::Img::Loading)))
                 && std::time::Instant::now() < deadline
             {
                 app.tick();
@@ -315,6 +340,7 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
 }
 
 fn main() -> Result<()> {
+    alsa_plugins();
     let first = std::env::args().nth(1);
     // CORE's relay re-executes the binary with its own flags.
     let relay = first.as_deref().is_some_and(|s| {
@@ -368,6 +394,18 @@ fn graphical(paths: &starcore::paths::Paths, cells: bool) -> Result<()> {
         })
 }
 
+/// Nix's ALSA reaches PipeWire only through plugins it does not look for on
+/// its own. Point it at the ones the build saw, before any thread starts.
+fn alsa_plugins() {
+    let Some(dir) = option_env!("STARMESSAGES_ALSA_PLUGIN_DIR").filter(|d| !d.is_empty()) else {
+        return;
+    };
+    if std::env::var_os("ALSA_PLUGIN_DIR").is_none() && std::path::Path::new(dir).is_dir() {
+        // SAFETY: called first in main, while this is the only thread.
+        unsafe { std::env::set_var("ALSA_PLUGIN_DIR", dir) };
+    }
+}
+
 /// Terminal messages CORE does not read itself: file drops (OSC 72) and
 /// paste events (OSC 5522).
 fn terminal_event(event: &starcore::crossterm::event::Event) -> Option<starcore::terminal_graphics::protocol::Input> {
@@ -392,7 +430,8 @@ fn picture(
     viewport: starcore::terminal_graphics::protocol::Viewport,
 ) -> Option<starcore::terminal_graphics::protocol::Component> {
         use starcore::terminal_graphics::protocol::{Component, ImageScale, Rect};
-        let (id, full) = app.viewer_picture()?;
+        let video = app.video.as_ref().filter(|v| app.viewer.as_ref().is_some_and(|w| w.current().id == v.id));
+        let still = if video.is_none() { Some(app.viewer_picture()?) } else { None };
         let frame = frame?;
         let place = frame.get(&Id::from("viewer"))?;
         let [bx, by, bw, bh] = app.viewer_box;
@@ -407,18 +446,19 @@ fn picture(
         if x1 <= x0 || y1 <= y0 {
             return None;
         }
-        Some(Component::Image {
-            rect: Rect {
-                x: x0 as u16,
-                y: y0 as u16,
-                width: (x1 - x0) as u16,
-                height: (y1 - y0) as u16,
-            },
-            id: format!("starmessages-{id}-{}x{}", full.size.0, full.size.1),
-            png: Some(full.png.as_ref().clone()),
-            scale: ImageScale::Smooth,
-            zoom: 100,
-        })
+        let rect = Rect {
+            x: x0 as u16,
+            y: y0 as u16,
+            width: (x1 - x0) as u16,
+            height: (y1 - y0) as u16,
+        };
+        // A playing video takes the still's place; the frontend fills it.
+        let (id, png) = match (video, still) {
+            (Some(v), _) => (v.image(), None),
+            (None, Some((id, full))) => (format!("starmessages-{id}-{}x{}", full.size.0, full.size.1), Some(full.png.as_ref().clone())),
+            (None, None) => return None,
+        };
+        Some(Component::Image { rect, id, png, scale: ImageScale::Smooth, zoom: 100 })
 }
 
 impl starcore::terminal_graphics::session::Controller for Shell {

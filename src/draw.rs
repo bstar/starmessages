@@ -1,7 +1,8 @@
 //! Both presentations of the approved Kanagawa design. Graphics draw with
 //! CORE surface primitives in logical pixels scaled to the slot; cells draw
 //! the same structure into the slot's buffer.
-use crate::app::{App, FullImg, Img, Skin};
+use starcore::terminal_graphics::text::ui_sans_width;
+use crate::app::{App, FullImg, Img, Skin, SkinBudget};
 use crate::edit;
 use starcore::image::RgbaImage;
 use crate::model::{self, Body, Convo, Message};
@@ -41,9 +42,18 @@ pub fn tone(i: usize) -> &'static str {
 // Graphical metrics, in logical pixels.
 pub const LIST_TOP: f32 = 86.0;
 pub const ROW_H: f32 = 48.0;
+/// The app frame's outer corners, in pixels, and the padding inside it
+/// (beyond CORE's own 8) that keeps the panes clear of the curve.
+pub const WINDOW_RADIUS: u16 = 22;
+pub const WINDOW_PADDING: u16 = 6;
+/// The panes' corners inside the frame, in logical pixels.
+const PANE_RADIUS: f32 = 10.0;
 const CHAR: f32 = 0.6;
-/// Message text: the terminal font's regular face reads thin at bubble size.
-const BUBBLE_BOLD: bool = true;
+/// Message text weight. Dark text on a coloured bubble reads thin in the
+/// regular face; light text on a dark bubble does not.
+fn bubble_bold(mine: bool) -> bool {
+    mine
+}
 
 // ---------------------------------------------------------------- time
 
@@ -164,7 +174,8 @@ enum Block {
         last: bool,
         /// Shown reactions, each with whether it is mine.
         reactions: Vec<(String, bool)>,
-        avatar: Option<(String, usize)>,
+        /// Initials, tone and handle of the sender, beside the last bubble.
+        avatar: Option<(String, usize, String)>,
         indent: bool,
         faded: bool,
     },
@@ -240,6 +251,7 @@ fn blocks(app: &App) -> Vec<Block> {
                 (
                     model::initials(&name),
                     model::tone_for(&format!("h:{}", model::handle_key(&m.sender))),
+                    m.sender.clone(),
                 )
             });
             let mut reactions: Vec<(String, bool)> = m
@@ -334,6 +346,12 @@ fn draw_photo(p: &mut Paint, app: &mut App, id: i64, img: &RgbaImage, x: f32, y:
     let Some(skin) = skin.as_ref() else {
         return false;
     };
+    place(p, &mut app.budget, skin, x, y, w, h, clip_top)
+}
+
+/// Put a skin on the surface at (x, y, w, h), cut off above `clip_top`.
+#[allow(clippy::too_many_arguments)]
+fn place(p: &mut Paint, budget: &mut SkinBudget, skin: &Skin, x: f32, y: f32, w: f32, h: f32, clip_top: f32) -> bool {
     let k = p.k;
     let (x0, y0) = ((x * k).round(), (y * k).round());
     let (x1, y1) = (((x + w) * k).round(), ((y + h) * k).round());
@@ -349,7 +367,7 @@ fn draw_photo(p: &mut Paint, app: &mut App, id: i64, img: &RgbaImage, x: f32, y:
     if source.width < 4 || source.height < 4 || p.asset_bytes + skin.png.len() > 3_500_000 || !p.room() {
         return false;
     }
-    if !app.budget.admit(skin) {
+    if !budget.admit(skin) {
         return false;
     }
     p.asset_bytes += skin.png.len();
@@ -362,6 +380,26 @@ fn draw_photo(p: &mut Paint, app: &mut App, id: i64, img: &RgbaImage, x: f32, y:
         tint: None,
     });
     true
+}
+
+/// A contact's photo in a circle of diameter `d`. False when there is none
+/// (or it cannot be shown), so the caller draws the initials instead.
+#[allow(clippy::too_many_arguments)]
+fn face(p: &mut Paint, app: &mut App, handle: &str, x: f32, y: f32, d: f32, clip_top: f32) -> bool {
+    let key = model::handle_key(handle);
+    let Some(img) = app.photos.get(&key).cloned() else {
+        return false;
+    };
+    let px = (d * p.k.clamp(1.0, 2.0)).round() as u16;
+    let skin = app.face_skins.entry((key, px)).or_insert_with(|| {
+        let side = img.width().min(img.height());
+        let sq = starcore::image::imageops::crop_imm(&*img, (img.width() - side) / 2, (img.height() - side) / 2, side, side).to_image();
+        make_skin(&sq, u32::from(px), u32::from(px), f32::from(px) / 2.0)
+    });
+    let Some(skin) = skin.as_ref() else {
+        return false;
+    };
+    place(p, &mut app.budget, skin, x, y, d, d, clip_top)
 }
 
 fn pending_only(app: &App) -> Vec<Block> {
@@ -392,7 +430,7 @@ struct Paint {
 impl Paint {
     fn new(size: [u16; 2], k: f32, background: &str) -> Self {
         Self {
-            s: Surface::new(size[0].max(1), size[1].max(1), background.into()).with_ui_text(),
+            s: Surface::new(size[0].max(1), size[1].max(1), background.into()).with_ui_text().with_ui_sans(),
             k,
             asset_bytes: 0,
         }
@@ -428,6 +466,19 @@ impl Paint {
         if let (Some(r), true) = (self.rect(x, y, w, h), self.room()) {
             let radius = ((radius * self.k).round() as u16).min(r.width / 2).min(r.height / 2);
             self.s.fill(r, color, radius);
+        }
+    }
+    /// The whole surface as a pane on the frame, rounded at the top, the
+    /// bottom or both.
+    fn pane(&mut self, color: &str, top: bool, bottom: bool) {
+        let (w, h) = (self.w(), self.h());
+        self.fill(0.0, 0.0, w, h, color, PANE_RADIUS);
+        if !top {
+            self.fill(0.0, 0.0, w, (h / 2.0).min(PANE_RADIUS + 1.0), color, 0.0);
+        }
+        if !bottom {
+            let band = (h / 2.0).min(PANE_RADIUS + 1.0);
+            self.fill(0.0, h - band, w, band, color, 0.0);
         }
     }
     fn circle(&mut self, x: f32, y: f32, d: f32, color: &str) {
@@ -480,11 +531,75 @@ impl Paint {
             self.s.cursor(r, c);
         }
     }
-    fn chars_for(width: f32, size: f32) -> usize {
-        (width / (size * CHAR)).floor().max(0.0) as usize
+    /// A logical font size as the frontend draws it, in physical pixels.
+    fn px(&self, size: f32) -> f32 {
+        (size * self.k).round().max(4.0)
     }
-    fn text_w(t: &str, size: f32) -> f32 {
-        width(t) as f32 * size * CHAR
+    /// The logical width of `t` in the UI face.
+    fn tw(&self, t: &str, size: f32) -> f32 {
+        self.twb(t, size, false)
+    }
+    fn twb(&self, t: &str, size: f32, bold: bool) -> f32 {
+        ui_sans_width(t, self.px(size), bold) / self.k
+    }
+    /// `t`, cut with an ellipsis to fit `max` logical pixels.
+    fn fit(&self, t: &str, max: f32, size: f32) -> String {
+        if self.tw(t, size) <= max {
+            return t.to_string();
+        }
+        let bounds: Vec<usize> = t.char_indices().map(|(i, _)| i).collect();
+        let (mut lo, mut hi) = (0, bounds.len().saturating_sub(1));
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if self.tw(&format!("{}…", t[..bounds[mid]].trim_end()), size) <= max {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        format!("{}…", t[..bounds.get(lo).copied().unwrap_or(0)].trim_end())
+    }
+    /// Text wrapped at spaces into lines of at most `max` logical pixels.
+    fn wrap(&self, text: &str, max: f32, size: f32, bold: bool) -> Vec<String> {
+        let max = max.max(size * 2.0);
+        let space = self.twb(" ", size, bold);
+        let mut lines = vec![];
+        for para in text.split('\n') {
+            let mut line = String::new();
+            let mut lw = 0.0;
+            for word in para.split(' ') {
+                let ww = self.twb(word, size, bold);
+                if !line.is_empty() && lw + space + ww > max {
+                    lines.push(std::mem::take(&mut line));
+                    lw = 0.0;
+                }
+                if ww > max {
+                    // A word longer than a line breaks between characters.
+                    for c in word.chars() {
+                        let mut buf = [0; 4];
+                        let cw = self.twb(c.encode_utf8(&mut buf), size, bold);
+                        if !line.is_empty() && lw + cw > max {
+                            lines.push(std::mem::take(&mut line));
+                            lw = 0.0;
+                        }
+                        line.push(c);
+                        lw += cw;
+                    }
+                    continue;
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                    lw += space;
+                }
+                line.push_str(word);
+                lw += ww;
+            }
+            lines.push(line);
+        }
+        while lines.len() > 1 && lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        lines
     }
     fn finish(self) -> Option<Surface> {
         self.s.validate().ok()?;
@@ -497,9 +612,9 @@ impl Paint {
 pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     app.scale = (f32::from(size[0]) / (f32::from(app.sidebar_cols) * 8.0)).max(0.5);
     app.sidebar_px = size;
-    let mut p = Paint::new(size, app.scale, BG);
+    let mut p = Paint::new(size, app.scale, SURFACE);
     let (w, h) = (p.w(), p.h());
-    p.fill(0.0, 0.0, w, h, SIDEBAR, 12.0);
+    p.pane(SIDEBAR, true, true);
     p.cursor(0.0, 0.0, w, h, Cursor::Default);
     p.cursor(w - 44.0, 0.0, 44.0, 38.0, Cursor::Pointer);
     p.cursor(10.0, 44.0, w - 20.0, 30.0, Cursor::Text);
@@ -532,15 +647,14 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         app.query.clone()
     };
     let color = if app.query.is_empty() && !search_on { DIM } else { INK };
-    let max = Paint::chars_for(w - 96.0, 13.0);
-    let shown = truncate(&label, max);
+    let shown = p.fit(&label, w - 96.0, 13.0);
     p.text(42.0, 49.0, w - 90.0, 20.0, &shown, color, 13.0, false);
     if search_on {
-        let cx = 42.0 + Paint::text_w(&shown, 13.0) + 1.0;
+        let cx = 42.0 + p.tw(&shown, 13.0) + 1.0;
         p.fill(cx, 50.0, 2.0, 18.0, ACCENT, 0.0);
     }
     let chip = if search_on || !app.query.is_empty() { "esc" } else { "/" };
-    let cw = Paint::text_w(chip, 10.0) + 10.0;
+    let cw = p.tw(chip, 10.0) + 10.0;
     p.fill(w - 20.0 - cw - 6.0, 51.0, cw, 16.0, LINE, 4.0);
     p.centered(w - 20.0 - cw - 6.0, 51.0, cw, 16.0, chip, DIM, 10.0, false);
 
@@ -563,8 +677,9 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     }
     let selected = app.selected_index();
     let top = app.list_top.min(app.visible.len().saturating_sub(1));
-    for (row, &ci) in app.visible.iter().enumerate().skip(top).take(rows + 1) {
-        let c: &Convo = &app.convos[ci];
+    let shown: Vec<(usize, usize)> = app.visible.iter().copied().enumerate().skip(top).take(rows + 1).collect();
+    for (row, ci) in shown {
+        let c: &Convo = &app.convos[ci].clone();
         let y = LIST_TOP + (row - top) as f32 * ROW_H;
         let focused = app.focused == "chats";
         p.cursor(6.0, y, w - 12.0, ROW_H - 2.0, Cursor::Pointer);
@@ -574,30 +689,33 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                 p.fill(6.0, y + 10.0, 3.0, ROW_H - 22.0, ACCENT, 1.5);
             }
         }
-        p.circle(16.0, y + 7.0, 32.0, tone(c.tone));
-        p.centered(16.0, y + 13.0, 32.0, 20.0, &c.initials, DARK, 11.0, true);
+        let photo = (!c.group).then(|| c.members.first().cloned()).flatten();
+        if !photo.is_some_and(|h| face(&mut p, app, &h, 16.0, y + 7.0, 32.0, 0.0)) {
+            p.circle(16.0, y + 7.0, 32.0, tone(c.tone));
+            p.centered(16.0, y + 13.0, 32.0, 20.0, &c.initials, DARK, 11.0, true);
+        }
         let unread = app.unread(c);
         let time = list_time(c.date);
-        let time_w = Paint::text_w(&time, 11.0) + 4.0;
+        let time_w = p.tw(&time, 11.0) + 4.0;
         let name_w = w - 62.0 - 18.0 - time_w - 6.0;
-        p.text(58.0, y + 6.0, name_w, 20.0, &truncate(&c.title, Paint::chars_for(name_w, 13.0)), HIGH, 13.0, unread > 0);
+        p.text(58.0, y + 6.0, name_w, 20.0, &p.fit(&c.title, name_w, 13.0), HIGH, 13.0, unread > 0);
         p.right(w - 18.0 - time_w, y + 7.0, time_w, 18.0, &time, if unread > 0 { ACCENT } else { DIM }, 11.0, false);
         let mut tail = 0.0;
         if unread > 0 {
             let label = if unread > 99 { "99+".to_string() } else { unread.to_string() };
-            let bw = (Paint::text_w(&label, 10.0) + 10.0).max(16.0);
+            let bw = (p.tw(&label, 10.0) + 10.0).max(16.0);
             p.fill(w - 18.0 - bw, y + 26.0, bw, 16.0, ACCENT, 8.0);
             p.centered(w - 18.0 - bw, y + 26.0, bw, 16.0, &label, DARK, 10.0, true);
             tail += bw + 6.0;
         }
         if c.is_sms() {
             let label = if c.service == "RCS" { "RCS" } else { "SMS" };
-            let tw = Paint::text_w(label, 10.0) + 2.0;
+            let tw = p.tw(label, 10.0) + 2.0;
             p.right(w - 18.0 - tail - tw, y + 26.0, tw, 16.0, label, GREEN, 10.0, true);
             tail += tw + 6.0;
         }
         let preview_w = w - 58.0 - 18.0 - tail;
-        p.text(58.0, y + 25.0, preview_w, 18.0, &truncate(&c.preview, Paint::chars_for(preview_w, 12.0)), MUTED, 12.0, false);
+        p.text(58.0, y + 25.0, preview_w, 18.0, &p.fit(&c.preview, preview_w, 12.0), MUTED, 12.0, false);
     }
     with_grip(p)
 }
@@ -623,7 +741,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     app.pick_slots.clear();
     app.picker_rect = [0.0; 4];
     let k = app.scale;
-    let mut p = Paint::new(size, k, BG);
+    let mut p = Paint::new(size, k, SURFACE);
+    p.pane(BG, !app.new_mode, false);
     let (w, h) = (p.w(), p.h());
     p.cursor(0.0, 0.0, w, h, Cursor::Default);
     // The list's drag handle reaches a little way into the thread.
@@ -659,9 +778,9 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
             Block::Sep(..) => (14.0, 18.0, vec![]),
             Block::Event(_) => (10.0, 18.0, vec![]),
             Block::Name(..) => (8.0, 15.0, vec![]),
-            Block::Bubble { text, first, reactions, indent, .. } => {
+            Block::Bubble { text, mine, first, reactions, indent, .. } => {
                 let avail = max_bubble - if *indent { 30.0 } else { 0.0 };
-                let lines = wrap(text, Paint::chars_for(avail - 24.0, 13.0));
+                let lines = p.wrap(text, avail - 24.0, 13.0, bubble_bold(*mine));
                 let gap = if !reactions.is_empty() { 14.0 } else if *first { 6.0 } else { 2.0 };
                 (gap, lines.len() as f32 * line_h + 12.0, lines)
             }
@@ -696,7 +815,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
             }
             Block::Event(t) => {
                 if top >= area_top {
-                    p.centered(0.0, top, w, 18.0, &truncate(t, Paint::chars_for(w - 40.0, 11.0)), DIM, 11.0, false);
+                    p.centered(0.0, top, w, 18.0, &p.fit(t, w - 40.0, 11.0), DIM, 11.0, false);
                 }
             }
             Block::Name(name, t) => {
@@ -705,8 +824,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                 }
             }
             Block::Bubble { guid, mine, sms, first, reactions, avatar, indent, faded, .. } => {
-                let text_w = pl.lines.iter().map(|l| Paint::text_w(l, 13.0)).fold(0.0, f32::max);
-                let bw = (text_w * 1.03 + 26.0).max(36.0);
+                let text_w = pl.lines.iter().map(|l| p.twb(l, 13.0, bubble_bold(*mine))).fold(0.0, f32::max);
+                let bw = (text_w + 26.0).max(36.0);
                 let bx = if *mine { w - pad - bw } else { pad + if *indent { 30.0 } else { 0.0 } };
                 let bg = if *mine {
                     if *sms { GREEN } else { ACCENT }
@@ -734,20 +853,22 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     for (i, line) in pl.lines.iter().enumerate() {
                         let ly = top + 6.0 + i as f32 * line_h;
                         if ly >= area_top {
-                            p.text(bx + 12.0, ly, bw - 18.0, line_h, line, ink, 13.0, BUBBLE_BOLD);
+                            p.text(bx + 12.0, ly, bw - 18.0, line_h, line, ink, 13.0, bubble_bold(*mine));
                         }
                     }
                     if !reactions.is_empty() && top - 11.0 >= area_top {
                         reaction_pill(&mut p, reactions, bx, bw, top, *mine);
                     }
-                    if let Some((initials, t)) = avatar {
-                        p.circle(pad, top + pl.h - 22.0, 22.0, tone(*t));
-                        p.centered(pad, top + pl.h - 19.0, 22.0, 16.0, initials, DARK, 9.0, true);
+                    if let Some((initials, t, handle)) = avatar {
+                        if !face(&mut p, app, handle, pad, top + pl.h - 22.0, 22.0, area_top) {
+                            p.circle(pad, top + pl.h - 22.0, 22.0, tone(*t));
+                            p.centered(pad, top + pl.h - 19.0, 22.0, 16.0, initials, DARK, 9.0, true);
+                        }
                     }
                 }
             }
             Block::Attachment { id, label, image, video, mine, indent, size } => {
-                let aw = if *image { size.0 } else { (Paint::text_w(label, 12.0) + 30.0).min(max_bubble) };
+                let aw = if *image { size.0 } else { (p.tw(label, 12.0) + 30.0).min(max_bubble) };
                 let ah = pl.h;
                 let ax = if *mine { w - pad - aw } else { pad + if *indent { 30.0 } else { 0.0 } };
                 let mut label = label.clone();
@@ -788,9 +909,9 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     if *image {
                         p.border(ax + aw / 2.0 - 11.0, top + 40.0, 22.0, 18.0, MUTED, 4.0);
                         p.circle(ax + aw / 2.0 - 5.0, top + 45.0, 5.0, MUTED);
-                        p.centered(ax + 8.0, top + 72.0, aw - 16.0, 18.0, &truncate(label, Paint::chars_for(aw - 16.0, 11.0)), MUTED, 11.0, false);
+                        p.centered(ax + 8.0, top + 72.0, aw - 16.0, 18.0, &p.fit(label, aw - 16.0, 11.0), MUTED, 11.0, false);
                     } else {
-                        p.text(ax + 14.0, top + 11.0, aw - 20.0, 18.0, &truncate(label, Paint::chars_for(aw - 24.0, 12.0)), MUTED, 12.0, false);
+                        p.text(ax + 14.0, top + 11.0, aw - 20.0, 18.0, &p.fit(label, aw - 24.0, 12.0), MUTED, 12.0, false);
                     }
                 }
             }
@@ -810,7 +931,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     }
     if app.scroll > 0 {
         let label = "↓ newest  End";
-        let bw = Paint::text_w(label, 11.0) + 20.0;
+        let bw = p.tw(label, 11.0) + 20.0;
         p.fill(w / 2.0 - bw / 2.0, h - 30.0, bw, 22.0, SELECTED, 11.0);
         p.centered(w / 2.0 - bw / 2.0, h - 28.0, bw, 18.0, label, INK, 11.0, false);
     }
@@ -926,7 +1047,7 @@ fn draw_picker(p: &mut Paint, app: &mut App, w: f32, h: f32) {
         p.fill(sx + 31.0, sy + 7.0, 2.0, 16.0, ACCENT, 1.0);
     } else {
         p.text(sx + 32.0, sy + 6.0, sw - 40.0, 18.0, &picker.query, INK, 12.0, false);
-        let cx = sx + 32.0 + Paint::text_w(&picker.query, 12.0) + 1.0;
+        let cx = sx + 32.0 + p.tw(&picker.query, 12.0) + 1.0;
         p.fill(cx.min(sx + sw - 8.0), sy + 7.0, 2.0, 16.0, ACCENT, 1.0);
     }
 
@@ -986,27 +1107,35 @@ pub fn smiley_box(w: f32) -> [f32; 4] {
 }
 
 /// scrolled up behind it never show over it.
-fn thread_header(p: &mut Paint, app: &App, convo: &model::Convo, w: f32) {
-    p.fill(0.0, 0.0, w, 49.0, BG, 0.0);
+fn thread_header(p: &mut Paint, app: &mut App, convo: &model::Convo, w: f32) {
+    // Rounded at the top with the pane, square where it meets the thread.
+    let r = if app.new_mode { 0.0 } else { PANE_RADIUS };
+    p.fill(0.0, 0.0, w, 49.0, BG, r);
+    p.fill(0.0, r, w, 49.0 - r, BG, 0.0);
     let mut x = 18.0;
     if convo.group && !convo.members.is_empty() {
         for (i, m) in convo.members.iter().take(3).enumerate() {
             let name = app.contacts.display(m);
             let t = model::tone_for(&format!("h:{}", model::handle_key(m)));
             p.circle(x - 2.0, 12.0, 26.0, BG);
-            p.circle(x, 14.0, 22.0, tone(t));
-            p.centered(x, 17.0, 22.0, 16.0, &model::initials(&name), DARK, 9.0, true);
+            if !face(p, app, m, x, 14.0, 22.0, 0.0) {
+                p.circle(x, 14.0, 22.0, tone(t));
+                p.centered(x, 17.0, 22.0, 16.0, &model::initials(&name), DARK, 9.0, true);
+            }
             x += if i + 1 < convo.members.len().min(3) { 16.0 } else { 30.0 };
         }
     } else {
-        p.circle(x, 10.0, 30.0, tone(convo.tone));
-        p.centered(x, 15.0, 30.0, 20.0, &convo.initials, DARK, 11.0, true);
+        let photo = convo.members.first().is_some_and(|m| face(p, app, m, x, 10.0, 30.0, 0.0));
+        if !photo {
+            p.circle(x, 10.0, 30.0, tone(convo.tone));
+            p.centered(x, 15.0, 30.0, 20.0, &convo.initials, DARK, 11.0, true);
+        }
         x += 40.0;
     }
-    let name_w = Paint::text_w(&convo.title, 14.0).min(w * 0.45);
-    p.text(x, 14.0, name_w + 4.0, 22.0, &truncate(&convo.title, Paint::chars_for(w * 0.45, 14.0)), HIGH, 14.0, true);
+    let name_w = p.twb(&convo.title, 14.0, true).min(w * 0.45);
+    p.text(x, 14.0, name_w + 4.0, 22.0, &p.fit(&convo.title, w * 0.45, 14.0), HIGH, 14.0, true);
     let sub_x = x + name_w + 14.0;
-    p.text(sub_x, 16.0, (w - sub_x - 16.0).max(0.0), 18.0, &truncate(&convo.subtitle, Paint::chars_for(w - sub_x - 16.0, 12.0)), DIM, 12.0, false);
+    p.text(sub_x, 16.0, (w - sub_x - 16.0).max(0.0), 18.0, &p.fit(&convo.subtitle, w - sub_x - 16.0, 12.0), DIM, 12.0, false);
     p.fill(0.0, 49.0, w, 1.0, SURFACE, 0.0);
 }
 
@@ -1028,8 +1157,8 @@ pub fn native_viewer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     // Header: who sent it and when, position, close.
     let who = if shot.from.is_empty() { "You".to_string() } else { app.contacts.display(&shot.from) };
     let (day, at) = sep_label(shot.date);
-    p.text(20.0, 15.0, w * 0.4, 20.0, &truncate(&who, Paint::chars_for(w * 0.4, 14.0)), HIGH, 14.0, true);
-    let sub_x = 20.0 + Paint::text_w(&truncate(&who, Paint::chars_for(w * 0.4, 14.0)), 14.0) + 14.0;
+    p.text(20.0, 15.0, w * 0.4, 20.0, &p.fit(&who, w * 0.4, 14.0), HIGH, 14.0, true);
+    let sub_x = 20.0 + p.twb(&p.fit(&who, w * 0.4, 14.0), 14.0, true) + 14.0;
     let kind = if shot.video { "Video" } else { "Photo" };
     p.text(sub_x, 17.0, (w * 0.5).max(0.0), 18.0, &format!("{day} {at} · {kind}"), DIM, 12.0, false);
     if count > 1 {
@@ -1069,20 +1198,35 @@ pub fn native_viewer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     match app.full.get(&shot.id) {
         Some(FullImg::Ready(_)) => {}
         Some(FullImg::Failed(e)) => {
-            p.centered(bx, by + bh / 2.0 - 20.0, bw, 20.0, &truncate(&shot.name, Paint::chars_for(bw, 13.0)), MUTED, 13.0, false);
+            p.centered(bx, by + bh / 2.0 - 20.0, bw, 20.0, &p.fit(&shot.name, bw, 13.0), MUTED, 13.0, false);
             let e = e.lines().last().unwrap_or("unavailable");
-            p.centered(bx, by + bh / 2.0 + 4.0, bw, 18.0, &truncate(e, Paint::chars_for(bw, 12.0)), RED, 12.0, false);
+            p.centered(bx, by + bh / 2.0 + 4.0, bw, 18.0, &p.fit(e, bw, 12.0), RED, 12.0, false);
         }
         _ => p.centered(bx, by + bh / 2.0 - 10.0, bw, 20.0, if shot.video { "Loading video frame…" } else { "Loading photo…" }, DIM, 13.0, false),
     }
 
     // Caption.
-    let caption = if shot.video {
+    let playing = app.video.as_ref().filter(|v| v.id == shot.id).map(|v| &v.host);
+    let caption = if let Some(h) = playing {
+        let state = if h.finished {
+            "finished · space to play again"
+        } else if h.buffering {
+            "loading…"
+        } else if h.paused {
+            "paused · space to play"
+        } else {
+            "playing · space to pause"
+        };
+        let at = h.position.max(0.0) as u64;
+        format!("{} · {}:{:02} · {state}", shot.name, at / 60, at % 60)
+    } else if shot.video && app.can_video {
+        format!("{} · click the picture or press space to play", shot.name)
+    } else if shot.video {
         format!("{} · click the picture or press space to play in mpv", shot.name)
     } else {
         shot.name.clone()
     };
-    p.centered(bx, h - 36.0, bw, 18.0, &truncate(&caption, Paint::chars_for(bw, 12.0)), DIM, 12.0, false);
+    p.centered(bx, h - 36.0, bw, 18.0, &p.fit(&caption, bw, 12.0), DIM, 12.0, false);
     p.finish()
 }
 
@@ -1093,7 +1237,7 @@ fn connecting(p: &mut Paint, app: &App, w: f32, h: f32) {
     let title = "Connecting to your Mac";
     p.text(x, y, cw, 22.0, title, HIGH, 16.0, true);
     let host = if app.demo { "demo data".to_string() } else { format!("ssh {}", app.host) };
-    p.mono(x + Paint::text_w(title, 16.0) + 12.0, y + 3.0, 160.0, 18.0, &host, DIM, 12.0, false);
+    p.mono(x + p.tw(title, 16.0) + 12.0, y + 3.0, 160.0, 18.0, &host, DIM, 12.0, false);
     let list_y = y + 36.0;
     p.fill(x, list_y, cw, 12.0 + 32.0 * STEPS.len() as f32, SIDEBAR, 10.0);
     for (i, (name, step)) in STEPS.iter().zip(&app.steps).enumerate() {
@@ -1110,19 +1254,19 @@ fn connecting(p: &mut Paint, app: &App, w: f32, h: f32) {
     p.fill(x, bar_y, cw * ((done + active) / STEPS.len() as f32).min(1.0), 4.0, ACCENT, 2.0);
     let mut ny = bar_y + 18.0;
     if let Some(problem) = &app.problem {
-        for line in wrap(problem, Paint::chars_for(cw, 12.0)).iter().take(3) {
+        for line in p.wrap(problem, cw, 12.0, false).iter().take(3) {
             p.text(x, ny, cw, 18.0, line, RED, 12.0, false);
             ny += 18.0;
         }
         ny += 4.0;
     }
-    for line in wrap("Read-only access to ~/Library/Messages/chat.db. Messages are sent through the Messages app on the Mac.", Paint::chars_for(cw, 12.0)) {
+    for line in p.wrap("Read-only access to ~/Library/Messages/chat.db. Messages are sent through the Messages app on the Mac.", cw, 12.0, false) {
         p.text(x, ny, cw, 18.0, &line, DIM, 12.0, false);
         ny += 18.0;
     }
 }
 
-fn new_message(p: &mut Paint, app: &App, w: f32, h: f32) {
+fn new_message(p: &mut Paint, app: &mut App, w: f32, h: f32) {
     let suggestions = app.suggestions();
     let mut y = 10.0;
     if let Some((name, handle)) = &app.recipient {
@@ -1142,9 +1286,11 @@ fn new_message(p: &mut Paint, app: &App, w: f32, h: f32) {
                 p.fill(10.0, y, w - 20.0, 40.0, SURFACE, 8.0);
             }
             let t = model::tone_for(&format!("h:{}", model::handle_key(handle)));
-            p.circle(20.0, y + 6.0, 28.0, tone(t));
-            p.centered(20.0, y + 10.0, 28.0, 20.0, &model::initials(name), DARK, 10.0, true);
-            p.text(60.0, y + 10.0, 200.0, 20.0, &truncate(name, 24), HIGH, 13.0, false);
+            if !face(p, app, handle, 20.0, y + 6.0, 28.0, 0.0) {
+                p.circle(20.0, y + 6.0, 28.0, tone(t));
+                p.centered(20.0, y + 10.0, 28.0, 20.0, &model::initials(name), DARK, 10.0, true);
+            }
+            p.text(60.0, y + 10.0, 200.0, 20.0, &p.fit(name, 200.0, 13.0), HIGH, 13.0, false);
             p.text(270.0, y + 11.0, w - 290.0, 18.0, &model::pretty_handle(handle), MUTED, 12.0, false);
             y += 42.0;
         }
@@ -1161,25 +1307,44 @@ fn new_message(p: &mut Paint, app: &App, w: f32, h: f32) {
 
 pub fn native_footer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = (f32::from(size[1]) / 24.0).max(0.5);
-    let mut p = Paint::new(size, k, BG);
-    let w = p.w();
-    let mut x = 14.0;
-    for (key, label) in hints(app) {
-        p.mono(x, 4.0, 80.0, 16.0, key, INK, 11.0, false);
-        x += Paint::text_w(key, 11.0) + 6.0;
-        p.mono(x, 4.0, 160.0, 16.0, label, DIM, 11.0, false);
-        x += Paint::text_w(label, 11.0) + 16.0;
-    }
+    let mut p = Paint::new(size, k, SURFACE);
+    let (w, h) = (p.w(), p.h());
+    // One line, centred like the renderer badge seated at its right end.
+    let ty = (h - 16.0) / 2.0;
+    let left = 20.0;
+    let right = w - 20.0 - FOOTER_BADGE / k;
     let (dot, status) = status(app);
-    let sw = Paint::text_w(&status, 11.0) + 4.0;
-    let sx = (w - 14.0 - sw).max(x);
-    p.circle(sx - 12.0, 9.0, 6.0, dot);
-    p.right(sx, 4.0, w - sx - 14.0, 16.0, &status, DIM, 11.0, false);
+    let sw = p.tw(&status, 11.0) + 4.0;
+    let sx = (right - sw).max(left);
+    p.circle(sx - 12.0, h / 2.0 - 3.0, 6.0, dot);
+    p.right(sx, ty, right - sx, 16.0, &status, DIM, 11.0, false);
+    let room = sx - 24.0 - left;
     if !app.status.is_empty() {
-        p.right(x, 4.0, (sx - x - 24.0).max(0.0), 16.0, &truncate(&app.status, Paint::chars_for(sx - x - 24.0, 11.0)), YELLOW, 11.0, false);
+        // A note replaces the key hints until it fades.
+        let failed = ["fail", "not sent", "not allowed", "could not", "are off", "cannot"]
+            .iter()
+            .any(|w| app.status.to_lowercase().contains(w));
+        p.circle(left, h / 2.0 - 3.0, 6.0, if failed { RED } else { ACCENT });
+        p.text(left + 14.0, ty, room - 14.0, 16.0, &p.fit(&app.status, room - 14.0, 11.0), INK, 11.0, false);
+    } else {
+        let mut x = left;
+        for (key, label) in hints(app) {
+            let need = p.tw(key, 11.0) + 6.0 + p.tw(label, 11.0);
+            if x + need > left + room {
+                break;
+            }
+            p.text(x, ty, 80.0, 16.0, key, INK, 11.0, false);
+            x += p.tw(key, 11.0) + 6.0;
+            p.text(x, ty, 160.0, 16.0, label, DIM, 11.0, false);
+            x += p.tw(label, 11.0) + 16.0;
+        }
     }
     p.finish()
 }
+
+/// Physical pixels kept free at the footer's right end for STAR/CORE's
+/// GPU/CPU badge (44 wide, 8 from the edge) and a gap before it.
+const FOOTER_BADGE: f32 = 60.0;
 
 // ---------------------------------------------------------------- composer
 
@@ -1200,7 +1365,8 @@ fn composer_state(app: &App) -> (bool, bool, &'static str) {
 /// takes the conversation's colour (blue iMessage, green SMS).
 pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = app.scale;
-    let mut p = Paint::new(size, k, BG);
+    let mut p = Paint::new(size, k, SURFACE);
+    p.pane(BG, false, true);
     let (w, h) = (p.w(), p.h());
     app.composer_width = size[0];
     let focused = app.focused == "composer";
@@ -1224,7 +1390,7 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         let end = fx + fw - 12.0;
         let labels = chip_labels(app);
         for (i, label) in labels.iter().enumerate() {
-            let tw = Paint::text_w(label, 12.0);
+            let tw = p.tw(label, 12.0);
             let cw = tw + 34.0;
             if x + cw > end {
                 let more = format!("+{} more", labels.len() - i);
@@ -1241,7 +1407,7 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     }
 
     let inner = fw - 64.0;
-    app.composer_cols = Paint::chars_for(inner, 13.0).max(4);
+    app.composer_fit = Some((inner * k, p.px(13.0)));
     let rows = app.composer_rows();
     let text = &app.composer.text;
     let (row, byte) = edit::caret(&rows, text, app.composer.cursor);
@@ -1314,6 +1480,7 @@ pub fn cell_composer(app: &mut App, buf: &mut Buffer) -> bool {
     app.composer_width = w;
     let inner = w.saturating_sub(12).max(4);
     app.composer_cols = usize::from(inner);
+    app.composer_fit = None;
     let rows = app.composer_rows();
     let text = &app.composer.text;
     let (row, byte) = edit::caret(&rows, text, app.composer.cursor);
@@ -1375,7 +1542,11 @@ pub fn cell_composer(app: &mut App, buf: &mut Buffer) -> bool {
 
 fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
     if let Some(v) = &app.viewer {
-        let play = if v.current().video { "play" } else { "open in mpv" };
+        let play = match (v.current().video, &app.video) {
+            (true, Some(p)) if p.id == v.current().id && !p.host.paused && !p.host.finished => "pause",
+            (true, _) => "play",
+            _ => "open in mpv",
+        };
         return vec![("← →", "browse"), ("space", play), ("esc", "close")];
     }
     match app.focused.as_str() {
@@ -1706,7 +1877,7 @@ pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
                         }
                     }
                     if i + 1 == pl.lines.len() {
-                        if let Some((initials, t)) = avatar {
+                        if let Some((initials, t, _)) = avatar {
                             c.put(2, row, &truncate(initials, 2), tone(*t), None, true);
                         }
                     }
@@ -1754,7 +1925,7 @@ pub fn cell_footer(app: &mut App, buf: &mut Buffer) -> bool {
     let sx = c.right(w.saturating_sub(1), 0, &status, DIM, None, false);
     c.put(sx.saturating_sub(2), 0, "●", dot, None, false);
     if !app.status.is_empty() && sx > x + 4 {
-        c.right(sx.saturating_sub(4), 0, &truncate(&app.status, (sx - x - 4) as usize), YELLOW, None, false);
+        c.right(sx.saturating_sub(4), 0, &truncate(&app.status, (sx - x - 4) as usize), INK, None, false);
     }
     true
 }

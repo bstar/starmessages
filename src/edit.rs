@@ -158,6 +158,44 @@ pub fn rows(text: &str, max: usize) -> Vec<(usize, usize)> {
     out
 }
 
+/// The text wrapped into rows that `fits` accepts, breaking after spaces
+/// where it can. A row's trailing space is not measured.
+pub fn rows_fit(text: &str, fits: impl Fn(&str) -> bool) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    let mut base = 0;
+    for line in text.split('\n') {
+        let mut start = 0;
+        loop {
+            let rest = &line[start..];
+            if fits(rest.trim_end_matches(' ')) {
+                out.push((base + start, base + line.len()));
+                break;
+            }
+            // The longest prefix that fits, by binary search; at least one char.
+            let bounds: Vec<usize> = rest.char_indices().map(|(i, _)| i).skip(1).chain([rest.len()]).collect();
+            let (mut lo, mut hi) = (0, bounds.len() - 1);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if fits(rest[..bounds[mid]].trim_end_matches(' ')) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            let cut = bounds[lo];
+            let end = if rest[cut..].starts_with(' ') {
+                cut + 1
+            } else {
+                rest[..cut].rfind(' ').filter(|&i| i > 0).map_or(cut, |i| i + 1)
+            };
+            out.push((base + start, base + start + end));
+            start += end;
+        }
+        base += line.len() + 1;
+    }
+    out
+}
+
 /// The row holding the cursor and the cursor's byte offset within it.
 pub fn caret(rows: &[(usize, usize)], text: &str, cursor: usize) -> (usize, usize) {
     for (i, &(start, end)) in rows.iter().enumerate() {
@@ -198,6 +236,15 @@ mod tests {
         assert_eq!(e.cursor, 1);
         press(&mut e, KeyCode::Char('e'), KeyModifiers::CONTROL);
         assert_eq!(e.cursor, "hél".len());
+    }
+
+    #[test]
+    fn wraps_by_measure() {
+        let fits = |t: &str| t.chars().count() <= 8;
+        assert_eq!(rows_fit("hello world again", fits), vec![(0, 6), (6, 12), (12, 17)]);
+        assert_eq!(rows_fit("abcdefghijkl", fits), vec![(0, 8), (8, 12)]);
+        assert_eq!(rows_fit("a\nb", fits), vec![(0, 1), (2, 3)]);
+        assert_eq!(rows_fit("", fits), vec![(0, 0)]);
     }
 
     #[test]

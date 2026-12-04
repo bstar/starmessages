@@ -83,6 +83,18 @@ pub struct Shot {
     pub date: i64,
 }
 
+/// A video playing in the viewer, through CORE's media host: the frontend
+/// decodes it and fills the scene image `image()` names.
+pub struct Playing {
+    pub id: i64,
+    pub host: starcore::terminal_graphics::media::Host,
+}
+impl Playing {
+    pub fn image(&self) -> String {
+        format!("video-{}-{}", self.host.session, self.host.generation)
+    }
+}
+
 pub struct Viewer {
     pub items: Vec<Shot>,
     pub index: usize,
@@ -106,6 +118,9 @@ pub struct Pending {
     /// Names of the files sent with it.
     pub files: Vec<String>,
 }
+
+/// How long a note stays in the footer.
+const STATUS_FOR: std::time::Duration = std::time::Duration::from_secs(8);
 
 pub struct App {
     tx: Sender<Request>,
@@ -137,6 +152,14 @@ pub struct App {
     pub viewer: Option<Viewer>,
     /// Where the viewer's picture goes, in its surface's physical pixels.
     pub viewer_box: [f32; 4],
+    /// The video playing in the viewer, and the one being downloaded for it.
+    pub video: Option<Playing>,
+    video_wanted: Option<i64>,
+    video_seq: u64,
+    /// The frontend can decode video, and reads this machine's files itself.
+    pub can_video: bool,
+    local_media: bool,
+    media_out: Vec<starcore::terminal_graphics::protocol::ServerMessage>,
     pub sidebar_cols: u16,
     /// The conversation list's placement (x, y, width, height) and the whole
     /// frame's width, in the frame's own units (pixels or cells).
@@ -147,6 +170,11 @@ pub struct App {
     pub dragging: bool,
     pub images: HashMap<i64, Img>,
     pub skins: HashMap<(i64, u16, u16), Option<Skin>>,
+    /// Contact photos by handle key, and their round skins by size.
+    pub photos: HashMap<String, Arc<RgbaImage>>,
+    pub face_skins: HashMap<(String, u16), Option<Skin>>,
+    /// Contact photos have been asked for and not yet arrived.
+    pub photos_pending: bool,
     pub budget: SkinBudget,
     pub host: String,
     pub demo: bool,
@@ -171,6 +199,8 @@ pub struct App {
     pub composer: Editor,
     /// Characters per composer row, from the last draw (sizes the box).
     pub composer_cols: usize,
+    /// Native composer: text width and font size, in physical pixels.
+    pub composer_fit: Option<(f32, f32)>,
     pub composer_width: u16,
     pub new_mode: bool,
     pub to_field: String,
@@ -190,6 +220,8 @@ pub struct App {
     next_local: u64,
     awaiting_new: Option<String>,
     pub status: String,
+    /// The status line as last seen, and since when: notes fade after a while.
+    status_seen: (String, Instant),
     pub focused: String,
     focus_target: Cell<Option<Id>>,
     pub graphical: bool,
@@ -234,6 +266,12 @@ impl App {
             outbox: vec![],
             viewer: None,
             viewer_box: [0.0; 4],
+            video: None,
+            video_wanted: None,
+            video_seq: 0,
+            can_video: false,
+            local_media: false,
+            media_out: vec![],
             sidebar_cols: if demo { SIDEBAR_DEFAULT } else { load_sidebar() },
             chats_area: None,
             thread_left: 0,
@@ -241,6 +279,9 @@ impl App {
             dragging: false,
             images: HashMap::new(),
             skins: HashMap::new(),
+            photos: HashMap::new(),
+            face_skins: HashMap::new(),
+            photos_pending: false,
             budget: SkinBudget::default(),
             host: label,
             demo,
@@ -263,6 +304,7 @@ impl App {
             query: String::new(),
             composer: Editor::default(),
             composer_cols: 60,
+            composer_fit: None,
             composer_width: 0,
             new_mode: false,
             to_field: String::new(),
@@ -272,6 +314,7 @@ impl App {
             next_local: 1,
             awaiting_new: None,
             status: String::new(),
+            status_seen: (String::new(), Instant::now()),
             focused: "chats".into(),
             focus_target: Cell::new(Some("chats".into())),
             graphical: false,
@@ -374,11 +417,13 @@ impl App {
         self.touch();
     }
     pub fn close_viewer(&mut self) {
+        self.stop_video();
         self.viewer = None;
         self.full.retain(|_, f| matches!(f, FullImg::Loading));
         self.touch();
     }
     fn browse(&mut self, delta: isize) {
+        self.stop_video();
         if let Some(v) = &mut self.viewer {
             let n = v.items.len() as isize;
             v.index = (v.index as isize + delta).clamp(0, n - 1) as usize;
@@ -387,9 +432,81 @@ impl App {
         self.touch();
     }
     pub fn play_current(&mut self) {
-        if let Some(shot) = self.viewer.as_ref().map(|v| v.current().clone()) {
+        let Some(shot) = self.viewer.as_ref().map(|v| v.current().clone()) else {
+            return;
+        };
+        if !(shot.video && self.graphical && self.can_video) {
             self.play(&shot);
+            return;
         }
+        match &mut self.video {
+            Some(v) if v.id == shot.id => {
+                let (paused, volume) = (v.host.paused, v.host.volume);
+                if v.host.finished {
+                    v.host.restart(0.0);
+                    v.host.set_control(false, volume);
+                } else {
+                    v.host.set_control(!paused, volume);
+                }
+            }
+            _ if self.video_wanted == Some(shot.id) => {}
+            _ => {
+                self.stop_video();
+                self.video_wanted = Some(shot.id);
+                self.status = "Preparing video…".into();
+                self.media.send(Media::Video { id: shot.id }).ok();
+            }
+        }
+        self.touch();
+    }
+    /// Start the downloaded video, if the viewer still shows it.
+    fn start_video(&mut self, id: i64, path: std::path::PathBuf) {
+        let current = self.viewer.as_ref().map(|v| v.current().id);
+        if self.video_wanted != Some(id) || current != Some(id) {
+            return;
+        }
+        self.video_wanted = None;
+        self.video_seq += 1;
+        let seq = self.video_seq;
+        let mut host = starcore::terminal_graphics::media::Host::new(path, format!("video-{seq}-1"), seq, self.local_media);
+        host.set_control(false, 80);
+        let [_, _, bw, bh] = self.viewer_box;
+        host.set_bounds(bw as u32, bh as u32);
+        self.video = Some(Playing { id, host });
+        self.status.clear();
+        self.touch();
+    }
+    pub fn stop_video(&mut self) {
+        self.video_wanted = None;
+        if let Some(v) = self.video.take() {
+            self.media_out.push(v.host.close());
+            self.touch();
+        }
+    }
+    /// The frontend's player reports progress, asks for data or grants credit.
+    pub fn media_input(&mut self, message: starcore::terminal_graphics::media::ToHost) -> bool {
+        let Some(v) = &mut self.video else {
+            return false;
+        };
+        // Whole seconds too, for the caption's clock.
+        let state = |h: &starcore::terminal_graphics::media::Host| (h.paused, h.finished, h.buffering, h.warning.clone(), h.position as u64);
+        let before = state(&v.host);
+        v.host.receive(message);
+        let changed = state(&v.host) != before;
+        if changed {
+            if let Some(w) = v.host.warning.clone().filter(|_| v.host.finished) {
+                self.status = format!("Could not play it: {w}");
+            }
+            self.touch();
+        }
+        changed
+    }
+    pub fn media_chunks(&mut self) -> Vec<starcore::terminal_graphics::protocol::ServerMessage> {
+        self.video.as_mut().map(|v| v.host.chunks()).unwrap_or_default()
+    }
+    pub fn media_capabilities(&mut self, video: bool, local: bool) {
+        self.can_video = video;
+        self.local_media = local;
     }
     /// The picture the viewer shows now: its id, PNG and pixel size.
     pub fn viewer_picture(&self) -> Option<(i64, &Full)> {
@@ -780,7 +897,20 @@ impl App {
                     self.problem = None;
                 }
             }
-            Update::Contacts(c) => self.contacts = c,
+            Update::Contacts(c) => {
+                self.contacts = c;
+                self.photos_pending = self.previews.send(Media::Photos).is_ok();
+            }
+            Update::Photos(photos) => {
+                self.photos.clear();
+                self.face_skins.clear();
+                for (handles, img) in photos {
+                    for h in handles {
+                        self.photos.insert(model::handle_key(&h), img.clone());
+                    }
+                }
+                self.photos_pending = false;
+            }
             Update::Chats(rows) => {
                 self.convos = model::merge(rows, &self.contacts);
                 if let Some(key) = self.awaiting_new.clone() {
@@ -842,6 +972,14 @@ impl App {
                 }
             }
             Update::Note(text) => self.status = text,
+            Update::Video(id, result) => match result {
+                Ok(path) => self.start_video(id, path),
+                Err(e) if self.video_wanted == Some(id) => {
+                    self.video_wanted = None;
+                    self.status = format!("Could not play it: {e}");
+                }
+                Err(_) => {}
+            },
             Update::Reacted { guid, error } => {
                 if let Some(e) = error {
                     self.my_reacts.remove(&guid);
@@ -1057,24 +1195,21 @@ impl App {
             .height(Size::fixed(height))
             .enabled(self.connected && (self.thread_key.is_some() || self.recipient.is_some())),
         );
-        let root = Node::column(
-            "app",
+        let workspace = Node::row(
+            "workspace",
             vec![
-                Node::row(
-                    "workspace",
-                    vec![
-                        sidebar,
-                        Node::column("main", main)
-                            .width(Size::fill(30))
-                            .gap(0),
-                    ],
-                )
-                .gap(1)
-                .height(Size::fill(6)),
-                custom("footer").height(Size::fixed(1)),
+                sidebar,
+                Node::column("main", main)
+                    .width(Size::fill(30))
+                    .gap(0),
             ],
         )
-        .gap(0);
+        .gap(1)
+        .height(Size::fill(6));
+        // The panes keep clear of the rounded corners; the footer runs below
+        // them in the window's bottom margin, with room above its text.
+        let workspace = if self.graphical { workspace.padding_pixels(crate::draw::WINDOW_PADDING) } else { workspace };
+        let root = Node::column("app", vec![workspace, custom("footer").height(Size::fixed(1))]).gap(0);
         let view = View::new(root);
         if self.help {
             let rows = [
@@ -1432,12 +1567,21 @@ impl App {
             .collect();
         out.extend(self.drops.effects());
         out.extend(self.clipboard.effects());
+        out.append(&mut self.media_out);
+        if let Some(v) = &mut self.video {
+            out.extend(v.host.effects());
+        }
         out
     }
 
     /// The composer's text wrapped as it is drawn.
     pub fn composer_rows(&self) -> Vec<(usize, usize)> {
-        edit::rows(&self.composer.text, self.composer_cols)
+        match self.composer_fit {
+            Some((width, size)) => edit::rows_fit(&self.composer.text, |t| {
+                starcore::terminal_graphics::text::ui_sans_width(t, size, false) <= width
+            }),
+            None => edit::rows(&self.composer.text, self.composer_cols),
+        }
     }
     fn composer_pointer(&mut self, x: u16, y: u16) {
         // The send button sits at the right end.
@@ -1466,8 +1610,20 @@ impl App {
 
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
+        if let Some(v) = &mut self.video {
+            let [_, _, bw, bh] = self.viewer_box;
+            v.host.set_bounds(bw as u32, bh as u32);
+        }
         while let Ok(update) = self.rx.try_recv() {
             self.apply(update);
+            changed = true;
+        }
+        if self.status != self.status_seen.0 {
+            self.status_seen = (self.status.clone(), Instant::now());
+        } else if !self.status.is_empty() && self.status_seen.1.elapsed() > STATUS_FOR {
+            self.status.clear();
+            self.status_seen.0.clear();
+            self.touch();
             changed = true;
         }
         let minute = jiff::Timestamp::now().as_second() / 60;
@@ -1560,6 +1716,47 @@ mod tests {
             app.tick();
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn videos_play_in_the_viewer_when_the_frontend_can_decode_them() {
+        use starcore::terminal_graphics::protocol::ServerMessage;
+        let shot = Shot { id: 7, video: true, name: "clip.mov".into(), from: String::new(), date: 0 };
+        let mut app = demo();
+        app.graphical = true;
+        app.viewer = Some(Viewer { items: vec![shot.clone()], index: 0 });
+        // Without a decoder the viewer leaves videos to mpv.
+        app.play_current();
+        assert!(app.video_wanted.is_none());
+        app.media_capabilities(true, true);
+        app.play_current();
+        assert_eq!(app.video_wanted, Some(7));
+        let file = std::env::temp_dir().join(format!("starmessages-video-{}.mov", std::process::id()));
+        std::fs::write(&file, b"not really a movie").unwrap();
+        app.apply(Update::Video(7, Ok(file.clone())));
+        let image = app.video.as_ref().map(Playing::image);
+        assert_eq!(image.as_deref(), Some("video-1-1"));
+        assert!(app.take_effects().iter().any(|e| matches!(e, ServerMessage::Media { .. })));
+        app.close_viewer();
+        assert!(app.video.is_none());
+        let closed = app.take_effects();
+        assert!(closed.iter().any(|e| matches!(e, ServerMessage::Media { message } if format!("{message:?}").starts_with("Close"))));
+        std::fs::remove_file(&file).ok();
+    }
+
+    #[test]
+    fn the_native_composer_wraps_by_measured_width() {
+        use starcore::terminal_graphics::text::ui_sans_width;
+        let mut app = demo();
+        app.composer.insert("iiiiiiiiii iiiiiiiiii iiiiiiiiii mmmmmmmmmm mmmmmmmmmm");
+        app.composer_fit = Some((200.0, 13.0));
+        let rows = app.composer_rows();
+        assert!(rows.len() > 1);
+        for &(a, b) in &rows {
+            assert!(ui_sans_width(app.composer.text[a..b].trim_end(), 13.0, false) <= 200.0);
+        }
+        // Narrow letters share a row that wide ones would not.
+        assert!(app.composer.text[rows[0].0..rows[0].1].matches('i').count() > 20);
     }
 
     #[test]
