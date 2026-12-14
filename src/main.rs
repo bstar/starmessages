@@ -7,6 +7,7 @@ mod edit;
 mod mac;
 mod model;
 mod react;
+mod select;
 mod worker;
 
 use anyhow::{Context, Result};
@@ -30,7 +31,7 @@ const USAGE: &str = "starmessages [--host HOST] [--demo] [--cells]
   --snapshot WxH OUT.png   render the demo to an image (graphics)
   --cells-snapshot WxH     print the demo as terminal cells
   --scroll N               snapshot the thread scrolled up N steps
-  --overlay tapbar|menu|emoji[:QUERY]|attach|drop   snapshot with an overlay open";
+  --overlay tapbar|menu|select|emoji[:QUERY]|attach|drop   snapshot with an overlay open";
 
 impl Content for App {
     fn cursors(&mut self, _frame: &starcore::ui::Frame) -> Vec<starcore::native_surface::CursorRegion> {
@@ -127,6 +128,10 @@ impl Application for App {
     }
     fn capabilities(&mut self, c: starcore::terminal_graphics::capabilities::Capabilities) {
         self.media_capabilities(c.video, c.local_media);
+        self.browser.set_available(c.open_urls_v1);
+    }
+    fn frontend_action(&mut self, message: starcore::terminal_graphics::frontend_actions::ToHost) -> bool {
+        self.link_opened(message)
     }
     fn media(&mut self, message: starcore::terminal_graphics::media::ToHost) -> bool {
         self.media_input(message)
@@ -303,6 +308,12 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
                 match o.split_once(':').map_or((o.as_str(), ""), |(a, b)| (a, b)) {
                     ("tapbar", _) => app.open_tapbar(guid.unwrap_or_default(), false),
                     ("menu", _) => app.open_tapbar(guid.unwrap_or_default(), true),
+                    ("select", _) => {
+                        // The newest incoming bubble's second word onward.
+                        let guid = guid.unwrap_or_default();
+                        let len = app.message(&guid).map_or(0, |m| m.text().trim().len());
+                        app.selection = Some(select::Selection { guid, anchor: 4, head: len.min(20), ..Default::default() });
+                    }
                     ("emoji", q) => {
                         app.toggle_picker(react::Target::Composer);
                         if let Some(p) = app.picker.as_mut() {

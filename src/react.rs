@@ -306,8 +306,10 @@ impl App {
             Slot::React(r) => self.react(bar.guid, r),
             Slot::More => self.picker = Some(Picker::new(Target::React(bar.guid))),
             Slot::Copy => {
-                if let Some(m) = self.message(&bar.guid) {
-                    self.outbox.push(m.text().to_string());
+                // The selected part of this bubble, or all of it.
+                let selected = self.selection.as_ref().filter(|s| s.guid == bar.guid).and_then(|_| self.selected_text());
+                if let Some(text) = selected.or_else(|| self.message(&bar.guid).map(|m| m.text().to_string())) {
+                    self.outbox.push(text);
                     self.status = "Copied".into();
                 }
             }

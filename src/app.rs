@@ -133,6 +133,12 @@ pub struct App {
     pub hits: Vec<(i64, bool, [f32; 4])>,
     /// Text bubbles as drawn, for double- and right-clicks.
     pub bubbles: Vec<crate::react::BubbleHit>,
+    /// Bubble text and links as drawn, and the text selected in one bubble.
+    pub texts: Vec<crate::select::TextHit>,
+    pub link_hits: Vec<(String, [f32; 4], String)>,
+    pub selection: Option<crate::select::Selection>,
+    /// Links opened in this computer's browser, when the terminal can.
+    pub browser: starcore::terminal_graphics::frontend_actions::Requests,
     /// The tapback bar, its choices as drawn, and the emoji picker.
     pub tapbar: Option<crate::react::Tapbar>,
     pub tap_slots: Vec<(crate::react::Slot, [f32; 4])>,
@@ -247,6 +253,10 @@ impl App {
             full: HashMap::new(),
             hits: vec![],
             bubbles: vec![],
+            texts: vec![],
+            link_hits: vec![],
+            selection: None,
+            browser: Default::default(),
             tapbar: None,
             tap_slots: vec![],
             picker: None,
@@ -602,7 +612,7 @@ impl App {
     /// The list's right edge is a handle: drag it to resize the list.
     pub fn mouse(&mut self, event: starcore::crossterm::event::MouseEvent) -> bool {
         use starcore::crossterm::event::{MouseButton, MouseEventKind};
-        if !self.dragging && self.reaction_mouse(event) {
+        if !self.dragging && (self.reaction_mouse(event) || self.select_mouse(event)) {
             return true;
         }
         let (Some([ax, _, aw, _]), Some([hx, hy, hw, hh])) = (self.chats_area, self.handle_zone()) else {
@@ -1565,6 +1575,7 @@ impl App {
             .drain(..)
             .map(|text| starcore::terminal_graphics::protocol::ServerMessage::Clipboard { text })
             .collect();
+        out.extend(self.browser.drain().map(|message| starcore::terminal_graphics::protocol::ServerMessage::FrontendAction { message }));
         out.extend(self.drops.effects());
         out.extend(self.clipboard.effects());
         out.append(&mut self.media_out);

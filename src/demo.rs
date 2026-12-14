@@ -163,7 +163,7 @@ fn thread(key: &str) -> Vec<RawMessage> {
             love,
             msg(105, at(0, 9, 41), Some(MAYA), "Running a little late, maybe 7:15"),
             photo,
-            msg(107, at(0, 9, 42), Some(MAYA), "The line out front right now"),
+            msg(107, at(0, 9, 42), Some(MAYA), "The line out front right now. Menu’s at https://ramen.example.com/menu"),
             clip,
             sms,
             msg(109, at(0, 9, 50), None, "No worries, I’ll grab a table"),

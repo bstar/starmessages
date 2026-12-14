@@ -559,6 +559,19 @@ impl Paint {
         }
         format!("{}…", t[..bounds.get(lo).copied().unwrap_or(0)].trim_end())
     }
+    /// Text wrapped as `wrap` does, as the bytes of `text` on each line.
+    fn wrap_ranges(&self, text: &str, max: f32, size: f32, bold: bool) -> Vec<std::ops::Range<usize>> {
+        let mut at = 0;
+        let mut out = vec![];
+        for line in self.wrap(text, max, size, bold) {
+            // A line is a stretch of the text; the space or newline a wrap
+            // dropped sits before it.
+            let start = text[at..].find(line.as_str()).map_or(at, |i| at + i);
+            at = start + line.len();
+            out.push(start..at);
+        }
+        out
+    }
     /// Text wrapped at spaces into lines of at most `max` logical pixels.
     fn wrap(&self, text: &str, max: f32, size: f32, bold: bool) -> Vec<String> {
         let max = max.max(size * 2.0);
@@ -737,6 +750,8 @@ fn with_grip(mut p: Paint) -> Option<Surface> {
 pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     app.hits.clear();
     app.bubbles.clear();
+    app.texts.clear();
+    app.link_hits.clear();
     app.tap_slots.clear();
     app.pick_slots.clear();
     app.picker_rect = [0.0; 4];
@@ -769,7 +784,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     struct Placed {
         y: f32,
         h: f32,
-        lines: Vec<String>,
+        /// Each line of a bubble, as bytes of its text.
+        lines: Vec<std::ops::Range<usize>>,
     }
     let mut placed = vec![];
     let mut y = 0.0;
@@ -780,7 +796,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
             Block::Name(..) => (8.0, 15.0, vec![]),
             Block::Bubble { text, mine, first, reactions, indent, .. } => {
                 let avail = max_bubble - if *indent { 30.0 } else { 0.0 };
-                let lines = p.wrap(text, avail - 24.0, 13.0, bubble_bold(*mine));
+                let lines = p.wrap_ranges(text, avail - 24.0, 13.0, bubble_bold(*mine));
                 let gap = if !reactions.is_empty() { 14.0 } else if *first { 6.0 } else { 2.0 };
                 (gap, lines.len() as f32 * line_h + 12.0, lines)
             }
@@ -823,8 +839,9 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     p.text(pad + 40.0, top, 200.0, 15.0, name, tone(*t), 11.0, false);
                 }
             }
-            Block::Bubble { guid, mine, sms, first, reactions, avatar, indent, faded, .. } => {
-                let text_w = pl.lines.iter().map(|l| p.twb(l, 13.0, bubble_bold(*mine))).fold(0.0, f32::max);
+            Block::Bubble { guid, text, mine, sms, first, reactions, avatar, indent, faded, .. } => {
+                let bold = bubble_bold(*mine);
+                let text_w = pl.lines.iter().map(|l| p.twb(&text[l.clone()], 13.0, bold)).fold(0.0, f32::max);
                 let bw = (text_w + 26.0).max(36.0);
                 let bx = if *mine { w - pad - bw } else { pad + if *indent { 30.0 } else { 0.0 } };
                 let bg = if *mine {
@@ -850,12 +867,40 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                             p.fill(cx, top, corner, corner, &bg, 4.0);
                         }
                     }
-                    for (i, line) in pl.lines.iter().enumerate() {
-                        let ly = top + 6.0 + i as f32 * line_h;
-                        if ly >= area_top {
-                            p.text(bx + 12.0, ly, bw - 18.0, line_h, line, ink, 13.0, bubble_bold(*mine));
+                    let hit = crate::select::TextHit {
+                        guid: guid.clone(),
+                        text: text.clone(),
+                        lines: pl.lines.iter().enumerate().map(|(i, r)| ([bx + 12.0, top + 6.0 + i as f32 * line_h, bw - 18.0, line_h], r.clone())).collect(),
+                        px: p.px(13.0),
+                        k: p.k,
+                        bold,
+                        clip_top: area_top,
+                    };
+                    let selected = app.selection.as_ref().filter(|s| s.guid == *guid).map(|s| s.range()).filter(|r| !r.is_empty());
+                    let links = crate::select::links(text);
+                    for ([lx, ly, _, lh], r) in &hit.lines {
+                        let (lx, ly, lh) = (*lx, *ly, *lh);
+                        if ly < area_top {
+                            continue;
+                        }
+                        let span = |a: usize, b: usize| {
+                            let (a, b) = (a.clamp(r.start, r.end), b.clamp(r.start, r.end));
+                            (a < b).then(|| (lx + hit.width(r.start..a), hit.width(a..b)))
+                        };
+                        if let Some((sx, sw)) = selected.as_ref().and_then(|s| span(s.start, s.end)) {
+                            p.fill(sx, ly, sw, lh, &mix(ink, &bg, 0.55), 3.0);
+                        }
+                        p.text(lx, ly, bw - 18.0, lh, &text[r.clone()], ink, 13.0, bold);
+                        p.cursor(lx, ly, hit.width(r.clone()), lh, Cursor::Text);
+                        for (lr, url) in &links {
+                            if let Some((ux, uw)) = span(lr.start, lr.end) {
+                                p.fill(ux, ly + lh - 2.5, uw, 1.0, ink, 0.0);
+                                p.cursor(ux, ly, uw, lh, Cursor::Pointer);
+                                app.link_hits.push((guid.clone(), [ux, ly, uw, lh], url.clone()));
+                            }
                         }
                     }
+                    app.texts.push(hit);
                     if !reactions.is_empty() && top - 11.0 >= area_top {
                         reaction_pill(&mut p, reactions, bx, bw, top, *mine);
                     }
