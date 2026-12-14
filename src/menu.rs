@@ -12,8 +12,6 @@ pub enum Act {
     Copy(String),
     CopyLink(String),
     OpenLink(String),
-    /// Reply in the field below.
-    Reply,
     /// An attachment: open it in the viewer, copy the picture, or save the
     /// original to ~/Downloads under its name.
     Open(i64),
@@ -217,22 +215,28 @@ impl App {
             self.touch();
             return true;
         };
+        // Copy is for a selection only; the bubble itself has the tapback bar.
         let selected = self.selection.as_ref().filter(|s| s.guid == guid).and_then(|_| self.selected_text());
-        let text = selected.or_else(|| self.message(&guid).map(|m| m.text().to_string())).unwrap_or_default();
         let link = self.link_hits.iter().find(|(g, r, _)| *g == guid && inside(r, lx, ly)).map(|l| l.2.clone());
         let mut entries = vec![];
-        if let Some(url) = link {
-            entries.push(item("Open Link", Act::OpenLink(url.clone())));
-            entries.push(item("Copy Link", Act::CopyLink(url)));
-            entries.push(line());
-        }
-        if !text.is_empty() {
+        if let Some(text) = selected {
             entries.push(item("Copy", Act::Copy(text)));
         }
-        entries.push(item("Reply", Act::Reply));
-        // The tapback bar shows over the bubble as well, as in Messages.
+        if let Some(url) = link {
+            if !entries.is_empty() {
+                entries.push(line());
+            }
+            entries.push(item("Open Link", Act::OpenLink(url.clone())));
+            entries.push(item("Copy Link", Act::CopyLink(url)));
+        }
+        // The tapback bar shows over the bubble, as in Messages; the menu
+        // only when there is something to copy or a link.
         self.open_tapbar(guid);
-        self.show(Pane::Thread, (lx, ly), entries);
+        if entries.is_empty() {
+            self.menu = None;
+        } else {
+            self.show(Pane::Thread, (lx, ly), entries);
+        }
         true
     }
 
@@ -290,10 +294,6 @@ impl App {
                 self.status = "Copied".into();
             }
             Act::OpenLink(url) => self.open_link(&url),
-            Act::Reply => {
-                self.tapbar = None;
-                self.focus("composer");
-            }
             Act::Open(id) => self.expand(id),
             Act::CopyImage(id) => self.media_job(crate::worker::Media::CopyImage { id }),
             Act::Save(id, name) => self.media_job(crate::worker::Media::Save { id, name }),
@@ -357,7 +357,7 @@ mod tests {
         let mut m = Menu {
             pane: Pane::Chats,
             at: (0.0, 0.0),
-            entries: vec![item("Open", Act::Reply), line(), item("Pin", Act::Reply)],
+            entries: vec![item("Open", Act::Emoji), line(), item("Pin", Act::Paste)],
             hover: None,
             rect: [0.0; 4],
             rows: vec![],

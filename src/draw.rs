@@ -1250,14 +1250,31 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
 /// pointer, turned back from the pane's edges.
 fn draw_menu(p: &mut Paint, app: &mut App, pane: crate::menu::Pane, w: f32, h: f32) {
     use crate::menu::{GAP, PAD, ROW, WIDTH};
-    let Some(menu) = app.menu.as_mut().filter(|m| m.pane == pane) else {
+    if app.menu.as_ref().is_none_or(|m| m.pane != pane) {
+        return;
+    }
+    let mw = WIDTH.min(w - 8.0);
+    let (mh, (ax, ay)) = app.menu.as_ref().map_or((0.0, (0.0, 0.0)), |m| (m.height(), m.at));
+    let mx = if ax + 2.0 + mw <= w - 4.0 { ax + 2.0 } else { (ax - mw - 2.0).max(4.0) };
+    let mut my = if ay + 2.0 + mh <= h - 4.0 { ay + 2.0 } else { (ay - mh - 2.0).max(4.0) };
+    // Clear of the tapback bar: under it, or over it when there is no room.
+    if pane == crate::menu::Pane::Thread {
+        let bar = app.tap_slots.iter().map(|s| s.1).fold(None, |acc: Option<[f32; 4]>, r| {
+            Some(acc.map_or(r, |a| {
+                let (x0, y0) = (a[0].min(r[0]), a[1].min(r[1]));
+                [x0, y0, (a[0] + a[2]).max(r[0] + r[2]) - x0, (a[1] + a[3]).max(r[1] + r[3]) - y0]
+            }))
+        });
+        if let Some([bx, by, bw, bh]) = bar {
+            let (by, bh) = (by - 8.0, bh + 16.0);
+            if mx < bx + bw && mx + mw > bx && my < by + bh && my + mh > by {
+                my = if by + bh + mh <= h - 4.0 { by + bh } else { (by - mh).max(4.0) };
+            }
+        }
+    }
+    let Some(menu) = app.menu.as_mut() else {
         return;
     };
-    let mw = WIDTH.min(w - 8.0);
-    let mh = menu.height();
-    let (ax, ay) = menu.at;
-    let mx = if ax + 2.0 + mw <= w - 4.0 { ax + 2.0 } else { (ax - mw - 2.0).max(4.0) };
-    let my = if ay + 2.0 + mh <= h - 4.0 { ay + 2.0 } else { (ay - mh - 2.0).max(4.0) };
     menu.rect = [mx, my, mw, mh];
     menu.rows.clear();
     p.cursor(mx, my, mw, mh, Cursor::Default);

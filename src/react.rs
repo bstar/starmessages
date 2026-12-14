@@ -431,8 +431,8 @@ mod flow {
         // Right-click opens the bar and menu; the same tapback takes it back.
         assert!(app.menu_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: 360, row: 115, modifiers: KeyModifiers::NONE }));
         assert!(app.tapbar.as_ref().is_some_and(|t| t.guid == m.guid));
-        assert!(app.menu.as_ref().is_some_and(|m| m.entries.iter().any(|e| e.label == "Copy")));
-        app.menu = None;
+        // With no selection or link under it, only the bar opens.
+        assert!(app.menu.is_none());
         app.intercept(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
         assert_eq!(app.my_reaction(&m.guid), None);
         wait(&mut app, |a| !mine(a) && a.my_reacts.is_empty());
