@@ -88,6 +88,42 @@ pub fn best_image(types: &[String]) -> Option<&str> {
         .or_else(|| types.iter().map(String::as_str).find(|t| t.starts_with("image/")))
 }
 
+/// The Wayland clipboard read with wl-paste: files and the best picture
+/// when `files`, and plain text, each as (MIME type, bytes).
+pub fn wl_clipboard(files: bool) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let run = |args: &[&str]| -> Result<Vec<u8>, String> {
+        let out = std::process::Command::new("wl-paste")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_err(|_| "Pasting with ctrl+v needs wl-paste (wl-clipboard); ctrl+shift+v works without it".to_string())?;
+        Ok(if out.status.success() { out.stdout } else { vec![] })
+    };
+    let listed = String::from_utf8_lossy(&run(&["--list-types"])?).into_owned();
+    let types: Vec<String> = listed.lines().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).collect();
+    let mut want = vec![];
+    if files {
+        if types.iter().any(|t| t == "text/uri-list") {
+            want.push("text/uri-list");
+        }
+        want.extend(best_image(&types));
+    }
+    want.extend(text_type(&types));
+    if want.is_empty() {
+        return Err("Nothing on the clipboard can be pasted here".into());
+    }
+    let mut items = vec![];
+    for t in want {
+        let data = run(&["--no-newline", "--type", t])?;
+        if data.len() > 64 * 1024 * 1024 {
+            return Err("The clipboard holds more than 64 MiB".into());
+        }
+        items.push((t.to_string(), data));
+    }
+    Ok(items)
+}
+
 /// The file extension for a picture type.
 pub fn image_extension(mime: &str) -> &str {
     match mime {

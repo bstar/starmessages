@@ -10,7 +10,9 @@ runs in terminal cells and hands videos to mpv.
 - Live updates pushed from a small agent on the Mac, which also keeps it awake
   while on power.
 - Send text, emoji and files. Drag files onto the window (Kitty 0.47+), or
-  paste pictures and copied files (Kitty 0.44.1+ paste events), over SSH too.
+  paste pictures and copied files with ctrl+shift+v (Kitty 0.44.1+ paste
+  events), over SSH too. ctrl+v pastes them as well when the app runs on your
+  own Wayland desktop, by reading the clipboard with `wl-paste`.
   The + button (or ctrl+o) opens a file picker whose folders are listed by
   [STAR/FOLD](https://github.com/bstar/starfold) (`starfold` on the PATH, or
   `STARMESSAGES_STARFOLD`).

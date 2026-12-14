@@ -228,6 +228,8 @@ pub struct App {
     clipboard: starcore::terminal_graphics::clipboard::Paste,
     /// Pasted text read through a paste event, to hand back as a paste.
     pub reinject: Option<String>,
+    /// A ctrl+v clipboard read in progress (see `paste_local`).
+    local_paste: Option<std::sync::mpsc::Receiver<Result<Vec<(String, Vec<u8>)>, String>>>,
     next_local: u64,
     awaiting_new: Option<String>,
     pub status: String,
@@ -280,6 +282,7 @@ impl App {
             drop_hover: false,
             clipboard: Default::default(),
             reinject: None,
+            local_paste: None,
             outbox: vec![],
             viewer: None,
             viewer_box: [0.0; 4],
@@ -1492,6 +1495,14 @@ impl App {
         if self.reaction_key(key) {
             return true;
         }
+        let ctrl_v = key.code == KeyCode::Char('v') && key.modifiers == starcore::crossterm::event::KeyModifiers::CONTROL;
+        if ctrl_v && matches!(self.focused.as_str(), "composer" | "thread") {
+            if self.focused == "thread" {
+                self.focus("composer");
+            }
+            self.paste_local();
+            return true;
+        }
         if self.focused == "composer" {
             match key.code {
                 KeyCode::PageUp => self.scroll_by(8),
@@ -1626,6 +1637,63 @@ impl App {
         true
     }
 
+    /// What a paste read off the clipboard, by MIME type: files and
+    /// pictures become attachments, text goes on as an ordinary paste.
+    fn pasted(&mut self, items: Vec<(String, Vec<u8>)>) {
+        use crate::attach;
+        const URIS: &str = "text/uri-list";
+        let get = |pred: &dyn Fn(&str) -> bool| items.iter().find(|(m, d)| pred(m) && !d.is_empty()).map(|(m, d)| (m.as_str(), d.as_slice()));
+        let uris = get(&|m| m == URIS);
+        let image = get(&|m| m.starts_with("image/"));
+        let plain = get(&|m| !m.starts_with("image/") && m != URIS)
+            .map(|(_, d)| String::from_utf8_lossy(d).into_owned());
+        // Files copied on another computer name paths only it has.
+        let remote_files = uris.is_some_and(|(_, d)| {
+            let list = String::from_utf8_lossy(d);
+            let mut lines = list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).peekable();
+            lines.peek().is_some() && lines.all(|l| l.starts_with("file://"))
+        });
+        let stage = |app: &mut Self, (mime, bytes): (&str, &[u8])| {
+            let name = format!("Pasted image.{}", attach::image_extension(mime));
+            match attach::stage(bytes, &name) {
+                Ok(file) => {
+                    app.attachments.push(file);
+                    app.status.clear();
+                    app.focus("composer");
+                }
+                Err(e) => app.status = e,
+            }
+        };
+        if let Some(paths) = uris.and_then(|(_, d)| attach::paths_in(&String::from_utf8_lossy(d))) {
+            self.attach_paths(&paths, None);
+        } else if remote_files {
+            match image {
+                Some(image) => stage(self, image),
+                None => self.status = "Those files are on another computer: drag them into the window instead".into(),
+            }
+        } else if let Some(text) = plain.filter(|t| !t.is_empty()) {
+            // Text wins over a picture of it, as spreadsheets offer both.
+            self.reinject = Some(text);
+        } else if let Some(image) = image {
+            stage(self, image);
+        }
+    }
+
+    /// ctrl+v. Kitty pastes on ctrl+shift+v, with paste events that read
+    /// pictures too; ctrl+v reaches the app as a key, so on this computer's
+    /// own Wayland desktop it reads the clipboard with wl-paste instead.
+    fn paste_local(&mut self) {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() || std::env::var_os("SSH_CONNECTION").is_some() {
+            self.status = "Paste with ctrl+shift+v".into();
+            self.touch();
+            return;
+        }
+        let files = self.can_attach();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(crate::attach::wl_clipboard(files)).ok());
+        self.local_paste = Some(rx);
+    }
+
     /// One clipboard message from the terminal (paste events). Pasted files
     /// and pictures become attachments; text is kept in `reinject` to be
     /// pasted as usual.
@@ -1652,43 +1720,7 @@ impl App {
                     self.clipboard.read(&want);
                 }
             }
-            PasteEvent::Data(items) => {
-                let get = |pred: &dyn Fn(&str) -> bool| items.iter().find(|(m, d)| pred(m) && !d.is_empty()).map(|(m, d)| (m.as_str(), d.as_slice()));
-                let uris = get(&|m| m == URIS);
-                let image = get(&|m| m.starts_with("image/"));
-                let plain = get(&|m| !m.starts_with("image/") && m != URIS)
-                    .map(|(_, d)| String::from_utf8_lossy(d).into_owned());
-                // Files copied on another computer name paths only it has.
-                let remote_files = uris.is_some_and(|(_, d)| {
-                    let list = String::from_utf8_lossy(d);
-                    let mut lines = list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).peekable();
-                    lines.peek().is_some() && lines.all(|l| l.starts_with("file://"))
-                });
-                let stage = |app: &mut Self, (mime, bytes): (&str, &[u8])| {
-                    let name = format!("Pasted image.{}", attach::image_extension(mime));
-                    match attach::stage(bytes, &name) {
-                        Ok(file) => {
-                            app.attachments.push(file);
-                            app.status.clear();
-                            app.focus("composer");
-                        }
-                        Err(e) => app.status = e,
-                    }
-                };
-                if let Some(paths) = uris.and_then(|(_, d)| attach::paths_in(&String::from_utf8_lossy(d))) {
-                    self.attach_paths(&paths, None);
-                } else if remote_files {
-                    match image {
-                        Some(image) => stage(self, image),
-                        None => self.status = "Those files are on another computer: drag them into the window instead".into(),
-                    }
-                } else if let Some(text) = plain.filter(|t| !t.is_empty()) {
-                    // Text wins over a picture of it, as spreadsheets offer both.
-                    self.reinject = Some(text);
-                } else if let Some(image) = image {
-                    stage(self, image);
-                }
-            }
+            PasteEvent::Data(items) => self.pasted(items),
             PasteEvent::Failed(e) => self.status = format!("Paste failed: {e}"),
         }
         self.touch();
@@ -1763,6 +1795,21 @@ impl App {
         if let Some(v) = &mut self.video {
             let [_, _, bw, bh] = self.viewer_box;
             v.host.set_bounds(bw as u32, bh as u32);
+        }
+        if let Some(Ok(read)) = self.local_paste.as_ref().map(|rx| rx.try_recv()) {
+            self.local_paste = None;
+            match read {
+                Ok(items) => {
+                    self.pasted(items);
+                    // Only the composer reads ctrl+v, so text goes straight in.
+                    if let Some(text) = self.reinject.take() {
+                        self.paste(&text);
+                    }
+                }
+                Err(e) => self.status = e,
+            }
+            self.touch();
+            changed = true;
         }
         while let Ok(update) = self.rx.try_recv() {
             self.apply(update);
@@ -1947,6 +1994,17 @@ mod tests {
         // The worker has let go of the pasted copy.
         wait(&mut app, |_| !staged.exists());
         assert!(!staged.exists());
+    }
+
+    #[test]
+    fn a_picture_read_off_the_clipboard_is_attached() {
+        // What ctrl+v gets from wl-paste after a screenshot.
+        let mut app = demo();
+        app.focus("composer");
+        app.pasted(vec![("image/png".into(), b"\x89PNG\r\n".to_vec())]);
+        assert_eq!(app.attachments.len(), 1);
+        assert_eq!(app.attachments[0].name, "Pasted image.png");
+        assert!(app.reinject.is_none());
     }
 
     #[test]
