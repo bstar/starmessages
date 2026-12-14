@@ -218,6 +218,9 @@ pub struct App {
     /// Files waiting in the composer, and the remove buttons as drawn
     /// (composer-relative, logical units).
     pub attachments: Vec<crate::attach::Outgoing>,
+    /// The Add files picker, while it is open, and where it was last.
+    pub files: Option<crate::files::Picker>,
+    pub files_dir: Option<PathBuf>,
     pub chip_hits: Vec<[f32; 4]>,
     /// Files dragged over the window, and paste events with their reads.
     pub drops: starcore::terminal_graphics::drop_target::DropTarget,
@@ -270,6 +273,8 @@ impl App {
             thread_area: None,
             composer_area: None,
             attachments: vec![],
+            files: None,
+            files_dir: None,
             chip_hits: vec![],
             drops: Default::default(),
             drop_hover: false,
@@ -619,6 +624,10 @@ impl App {
     /// The list's right edge is a handle: drag it to resize the list.
     pub fn mouse(&mut self, event: starcore::crossterm::event::MouseEvent) -> bool {
         use starcore::crossterm::event::{MouseButton, MouseEventKind};
+        // Bubbles under the Add files sheet take no presses.
+        if self.files.is_some() {
+            return false;
+        }
         if !self.dragging && (self.reaction_mouse(event) || self.select_mouse(event)) {
             return true;
         }
@@ -1250,6 +1259,10 @@ impl App {
         let workspace = if self.graphical { workspace.padding_pixels(crate::draw::WINDOW_PADDING) } else { workspace };
         let root = Node::column("app", vec![workspace, custom("footer").height(Size::fixed(1))]).gap(0);
         let view = View::new(root);
+        // Graphics draw the picker as a sheet over the thread.
+        if let Some(files) = self.files.as_ref().filter(|_| !self.graphical) {
+            return view.modal(files.view());
+        }
         if self.help {
             let rows = [
                 ("↑ ↓  j k", "Move through conversations"),
@@ -1299,6 +1312,9 @@ impl App {
         commands.retain(|c| c.id.0 != "core.theme");
         commands.extend([
             Command::new("new", "New message").shortcut("ctrl+n"),
+            Command::new("attach", "Add files…").shortcut("ctrl+o"),
+            Command::new("files-add", "Add"),
+            Command::new("files-cancel", "Cancel"),
             Command::new("search", "Search").shortcut("ctrl+f"),
             Command::new("refresh", "Refresh").shortcut("ctrl+r"),
             Command::new("prev", "Previous conversation").shortcut("alt+up"),
@@ -1316,6 +1332,12 @@ impl App {
         match event {
             Event::Command(id) => match id.0.as_str() {
                 "new" => self.start_new(),
+                "attach" => self.open_files(),
+                "files-add" => {
+                    let outcome = self.files.as_ref().map(|f| f.add_now());
+                    self.files_outcome(outcome);
+                }
+                "files-cancel" => self.close_files(),
                 "search" => {
                     self.searching = true;
                     self.focus("chats");
@@ -1350,11 +1372,28 @@ impl App {
                 _ => {}
             },
             Event::CancelModal => {
+                if self.files.is_some() {
+                    self.close_files();
+                    return;
+                }
                 if self.viewer.is_some() {
                     self.close_viewer();
                 }
                 self.help = false;
                 self.touch();
+            }
+            Event::Selected { id, item } if id.0 == "files-table" => {
+                if let (Some(f), Some(i)) = (&mut self.files, crate::files::Picker::row_index(&item.0)) {
+                    f.cursor = i;
+                }
+                self.touch();
+            }
+            Event::Activated { id, item } if id.0 == "files-table" => {
+                let outcome = match (&mut self.files, crate::files::Picker::row_index(&item.0)) {
+                    (Some(f), Some(i)) => Some(f.activate_index(i)),
+                    _ => None,
+                };
+                self.files_outcome(outcome);
             }
             Event::Focused(id) => {
                 self.focused = id.0;
@@ -1371,7 +1410,16 @@ impl App {
                 y,
                 pressed: true,
             } => {
-                if id.0 == "chats" {
+                if self.files.is_some() && self.graphical {
+                    // The sheet is modal: a press in it acts, outside closes.
+                    let k = self.scale.max(0.1);
+                    let outcome = if id.0 == "thread" {
+                        self.files.as_mut().map(|f| f.click(f32::from(x) / k, f32::from(y) / k))
+                    } else {
+                        Some(crate::files::Outcome::Close)
+                    };
+                    self.files_outcome(outcome);
+                } else if id.0 == "chats" {
                     self.chats_pointer(x, y);
                 } else if id.0 == "composer" {
                     self.focus("composer");
@@ -1392,6 +1440,12 @@ impl App {
                     let max = self.visible.len().saturating_sub(self.list_rows);
                     self.list_top =
                         (self.list_top as i64 + i64::from(lines)).clamp(0, max as i64) as usize;
+                    self.touch();
+                }
+                "thread" if self.files.is_some() => {
+                    if let Some(f) = &mut self.files {
+                        f.scroll(i32::from(lines));
+                    }
                     self.touch();
                 }
                 "thread" => self.scroll_by(-i32::from(lines)),
@@ -1422,6 +1476,16 @@ impl App {
     }
 
     pub fn intercept(&mut self, key: KeyEvent) -> bool {
+        if let Some(f) = &mut self.files {
+            let outcome = f.key(key, self.graphical);
+            if outcome == crate::files::Outcome::Ignored {
+                // Cells: the CORE modal moves and activates; the app keeps
+                // its other keys out of the way.
+                return self.graphical && !matches!(key.code, KeyCode::Tab | KeyCode::BackTab | KeyCode::F(_));
+            }
+            self.files_outcome(Some(outcome));
+            return true;
+        }
         if self.viewer.is_some() {
             return self.viewer_key(key);
         }
@@ -1477,6 +1541,36 @@ impl App {
         self.composer.insert(text);
         self.touch();
         true
+    }
+    /// Open the Add files picker where it was last left.
+    pub fn open_files(&mut self) {
+        if !self.can_attach() {
+            self.status = "Open a conversation to add files".into();
+            self.touch();
+            return;
+        }
+        let dir = self.files_dir.clone().filter(|d| d.is_dir()).unwrap_or_else(crate::files::start_dir);
+        self.files = Some(crate::files::Picker::open(dir));
+        self.picker = None;
+        self.tapbar = None;
+        self.focus(if self.graphical { "thread" } else { "files-table" });
+    }
+    pub fn close_files(&mut self) {
+        if let Some(f) = self.files.take() {
+            self.files_dir = Some(f.dir);
+        }
+        self.focus("composer");
+    }
+    fn files_outcome(&mut self, outcome: Option<crate::files::Outcome>) {
+        use crate::files::Outcome;
+        match outcome {
+            Some(Outcome::Send(paths)) => {
+                self.close_files();
+                self.attach_paths(&paths, None);
+            }
+            Some(Outcome::Close) => self.close_files(),
+            _ => self.touch(),
+        }
     }
     /// Whether files can be added now: a conversation or recipient is open.
     pub fn can_attach(&self) -> bool {
@@ -1648,10 +1742,9 @@ impl App {
             }
         }
         if self.graphical {
-            // The + button: files come in by dragging or pasting.
+            // The + button: choose files to send.
             if lx < crate::draw::PLUS_RIGHT {
-                self.status = "Drag files onto the window, or paste them, to add them".into();
-                self.touch();
+                self.open_files();
             }
         } else if f32::from(x) > right - 4.0 {
             self.send();
@@ -1660,6 +1753,13 @@ impl App {
 
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
+        if self.files.as_mut().is_some_and(|f| f.poll()) {
+            if let Some(f) = &self.files {
+                self.files_dir = Some(f.dir.clone());
+            }
+            self.touch();
+            changed = true;
+        }
         if let Some(v) = &mut self.video {
             let [_, _, bw, bh] = self.viewer_box;
             v.host.set_bounds(bw as u32, bh as u32);

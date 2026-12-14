@@ -4,6 +4,7 @@ mod attach;
 mod demo;
 mod draw;
 mod edit;
+mod files;
 mod mac;
 mod model;
 mod react;
@@ -32,7 +33,7 @@ const USAGE: &str = "starmessages [--host HOST] [--demo] [--cells]
   --snapshot WxH OUT.png   render the demo to an image (graphics)
   --cells-snapshot WxH     print the demo as terminal cells
   --scroll N               snapshot the thread scrolled up N steps
-  --overlay tapbar|menu|select|emoji[:QUERY]|attach|drop   snapshot with an overlay open";
+  --overlay tapbar|menu|select|emoji[:QUERY]|files[:DIR]|attach|drop   snapshot with an overlay open";
 
 impl Content for App {
     fn cursors(&mut self, _frame: &starcore::ui::Frame) -> Vec<starcore::native_surface::CursorRegion> {
@@ -347,6 +348,24 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
                         let guid = guid.unwrap_or_default();
                         let len = app.message(&guid).map_or(0, |m| m.text().trim().len());
                         app.selection = Some(select::Selection { guid, anchor: 4, head: len.min(20), ..Default::default() });
+                    }
+                    ("files", dir) => {
+                        if !dir.is_empty() {
+                            app.files_dir = Some(dir.into());
+                        }
+                        app.open_files();
+                        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                        while app.files.as_ref().is_some_and(|f| f.loading) && std::time::Instant::now() < deadline {
+                            app.tick();
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        // Choose the first file, to show a chosen row.
+                        if let Some(f) = app.files.as_mut() {
+                            if let Some(i) = f.rows().iter().position(|&r| f.entry(r).is_some_and(|e| !e.is_dir)) {
+                                f.cursor = i;
+                                f.toggle(f.rows()[i]);
+                            }
+                        }
                     }
                     ("emoji", q) => {
                         app.toggle_picker(react::Target::Composer);

@@ -1161,7 +1161,107 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     if app.picker.is_some() {
         draw_picker(&mut p, app, w, h);
     }
+    if app.files.is_some() {
+        draw_files(&mut p, app, w, h);
+    }
     p.finish()
+}
+
+/// Add files: a sheet over the thread listing a folder STAR/FOLD read.
+/// Click files to choose them, folders to open them; Add sends the choice.
+fn draw_files(p: &mut Paint, app: &mut App, w: f32, h: f32) {
+    let Some(f) = app.files.as_mut() else {
+        return;
+    };
+    // The sheet takes the thread's pointer; a soft edge lifts it off.
+    p.cursor(0.0, 0.0, w, h, Cursor::Default);
+    let cw = (w - 48.0).min(560.0).max(200.0);
+    let ch = (h - HEADER_H - 32.0).min(520.0).max(160.0);
+    let (cx, cy) = ((w - cw) / 2.0, (HEADER_H + (h - HEADER_H - ch) / 2.0).max(8.0));
+    f.sheet_at = [cx, cy, cw, ch];
+    for (grow, t) in [(6.0, 0.25), (3.0, 0.5)] {
+        p.fill(cx - grow, cy - grow + 2.0, cw + 2.0 * grow, ch + 2.0 * grow, &mix(pal().bg, pal().frame, t), 14.0 + grow);
+    }
+    p.fill(cx, cy, cw, ch, pal().raised, 14.0);
+    p.border(cx, cy, cw, ch, pal().line, 14.0);
+    let pad = 20.0;
+    p.text(cx + pad, cy + 16.0, cw - 2.0 * pad, 22.0, "Add files", pal().high, 15.0, true);
+    let place = p.fit(&f.place(), cw - 2.0 * pad, 12.0);
+    p.text(cx + pad, cy + 40.0, cw - 2.0 * pad, 18.0, &place, pal().dim, 12.0, false);
+    p.fill(cx, cy + 66.0, cw, 1.0, pal().line, 0.0);
+
+    // The rows.
+    let (lx, ly, lw) = (cx + 8.0, cy + 72.0, cw - 16.0);
+    let foot = 60.0;
+    let rh = 34.0;
+    let shown = ((ch - 72.0 - foot) / rh).floor().max(1.0);
+    f.rows_at = [lx, ly, lw, rh, shown];
+    let rows = f.rows();
+    f.top = f.top.min(rows.len().saturating_sub(shown as usize));
+    if f.cursor < f.top {
+        f.top = f.cursor;
+    } else if f.cursor >= f.top + shown as usize {
+        f.top = f.cursor + 1 - shown as usize;
+    }
+    let solid = pal().selected == pal().accent;
+    for (i, row) in rows.iter().enumerate().skip(f.top).take(shown as usize) {
+        let y = ly + (i - f.top) as f32 * rh;
+        let on = i == f.cursor;
+        let ink = |c: &'static str| if on && solid { pal().sel_ink } else { c };
+        if on {
+            p.fill(lx, y, lw, rh - 2.0, pal().selected, 8.0);
+        }
+        p.cursor(lx, y, lw, rh - 2.0, Cursor::Pointer);
+        let ty = y + (rh - 2.0 - 18.0) / 2.0;
+        let ix = lx + 12.0;
+        let Some(e) = f.entry(*row) else {
+            p.text(ix, ty - 1.0, 18.0, 20.0, "‹", ink(pal().dim), 16.0, true);
+            p.text(ix + 28.0, ty, lw - 60.0, 18.0, "Enclosing folder", ink(pal().ink), 13.0, false);
+            continue;
+        };
+        if e.is_dir {
+            // A folder: tab and body.
+            p.fill(ix, ty + 3.0, 8.0, 4.0, ink(pal().accent), 1.5);
+            p.fill(ix, ty + 5.0, 18.0, 12.0, ink(pal().accent), 2.5);
+        } else if f.is_marked(*row) {
+            p.circle(ix, ty, 18.0, if on && solid { pal().sel_ink } else { pal().accent });
+            p.centered(ix, ty, 18.0, 18.0, "✓", if on && solid { pal().accent } else { pal().on_accent }, 12.0, true);
+        } else {
+            p.border(ix, ty, 18.0, 18.0, ink(pal().dim), 9.0);
+        }
+        let size = if e.is_dir { "›".to_string() } else { crate::attach::size(e.bytes) };
+        let sw = p.tw(&size, 12.0) + 4.0;
+        let nx = ix + 28.0;
+        let name = p.fit(&e.name, lx + lw - 16.0 - sw - 12.0 - nx, 13.0);
+        let color = if e.selectable { ink(pal().ink) } else { ink(pal().dim) };
+        p.text(nx, ty, lx + lw - nx - sw - 16.0, 18.0, &name, color, 13.0, false);
+        p.right(lx + lw - 12.0 - sw, ty, sw, 18.0, &size, ink(pal().dim), 12.0, false);
+    }
+    if rows.is_empty() && !f.loading && f.error.is_none() {
+        p.centered(cx, ly + 20.0, cw, 18.0, "This folder is empty", pal().dim, 12.0, false);
+    }
+
+    // Footer: what is chosen, Cancel and Add.
+    let fy = cy + ch - foot + 12.0;
+    p.fill(cx, cy + ch - foot, cw, 1.0, pal().line, 0.0);
+    let bh = 30.0;
+    let add_w = 72.0;
+    let cancel_w = 80.0;
+    let ax = cx + cw - pad - add_w;
+    let kx = ax - 10.0 - cancel_w;
+    let ready = !f.chosen().is_empty();
+    p.fill(kx, fy, cancel_w, bh, pal().surface, 8.0);
+    p.centered(kx, fy + 6.0, cancel_w, 18.0, "Cancel", pal().ink, 13.0, false);
+    p.fill(ax, fy, add_w, bh, if ready { pal().accent } else { pal().surface }, 8.0);
+    p.centered(ax, fy + 6.0, add_w, 18.0, "Add", if ready { pal().on_accent } else { pal().dim }, 13.0, true);
+    p.cursor(kx, fy, cancel_w, bh, Cursor::Pointer);
+    p.cursor(ax, fy, add_w, bh, if ready { Cursor::Pointer } else { Cursor::Default });
+    f.add_at = [ax, fy, add_w, bh];
+    f.cancel_at = [kx, fy, cancel_w, bh];
+    let note = f.note();
+    let note_color = if f.error.is_some() { pal().red } else { pal().dim };
+    let note = p.fit(&note, kx - cx - pad - 10.0, 12.0);
+    p.text(cx + pad, fy + 6.0, kx - cx - pad - 10.0, 18.0, &note, note_color, 12.0, false);
 }
 
 /// The tail on the last bubble of a run: a horn at the bottom corner facing
@@ -1675,7 +1775,7 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     }
     p.centered(ex, mid - 11.0, ew, 22.0, "🙂", pal().ink, 15.0, false);
     p.cursor(ex, 0.0, ew, h, Cursor::Pointer);
-    // + : how to add files (drag them in or paste them).
+    // +: choose files to send (STAR/FOLD lists the folders).
     let py = fy + fh - (fh / 2.0).min(17.0) - PLUS_D / 2.0;
     p.circle(COMPOSER_PAD, py, PLUS_D, pal().line);
     p.fill(COMPOSER_PAD + 8.0, py + 14.0, 14.0, 2.0, pal().dim, 1.0);
@@ -1770,6 +1870,9 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
             _ => "open in mpv",
         };
         return vec![("← →", "browse"), ("space", play), ("esc", "close")];
+    }
+    if app.files.is_some() {
+        return vec![("↑↓", "move"), ("⏎", "open or send"), ("space", "choose"), ("⌫", "up"), ("esc", "cancel")];
     }
     match app.focused.as_str() {
         "composer" => vec![("⏎", "send"), ("alt+⏎", "new line"), ("esc", "list"), ("pgup", "scroll")],

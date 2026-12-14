@@ -11,6 +11,9 @@ runs in terminal cells and hands videos to mpv.
   while on power.
 - Send text, emoji and files. Drag files onto the window (Kitty 0.47+), or
   paste pictures and copied files (Kitty 0.44.1+ paste events), over SSH too.
+  The + button (or ctrl+o) opens a file picker whose folders are listed by
+  [STAR/FOLD](https://github.com/bstar/starfold) (`starfold` on the PATH, or
+  `STARMESSAGES_STARFOLD`).
 - Tapbacks and emoji reactions with the same mouse controls as Messages
   (needs Accessibility on the Mac, see below).
 - Select text in a bubble to copy it, and click links to open them.
