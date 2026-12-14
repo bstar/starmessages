@@ -59,6 +59,8 @@ impl Look {
 pub struct Palette {
     /// The thread and composer panes.
     pub bg: &'static str,
+    /// Around the window: the margin, the footer and the panes' corners.
+    pub frame: &'static str,
     /// The conversation list pane.
     pub sidebar: &'static str,
     /// Incoming bubbles, cards and the frame between the panes.
@@ -88,7 +90,6 @@ pub struct Palette {
     /// The round badge over a video, and its play mark.
     pub scrim: &'static str,
     pub scrim_ink: &'static str,
-    pub grip: &'static str,
     /// Placeholder rows while the list loads.
     pub skeleton: &'static str,
     /// Avatar colours and group sender names.
@@ -101,6 +102,7 @@ pub struct Palette {
 const GRAYS: [&str; 12] = ["#8e929b"; 12];
 const LIGHT: Palette = Palette {
     bg: "#ffffff",
+    frame: "#dedee3",
     sidebar: "#f2f2f5",
     surface: "#e9e9eb",
     selected: "#0870eb",
@@ -122,13 +124,13 @@ const LIGHT: Palette = Palette {
     field_focus: "#ffffff",
     scrim: "#1c1c1e",
     scrim_ink: "#ffffff",
-    grip: "#b8b8bf",
     skeleton: "#ececf0",
     tones: ["#7c808a"; 12],
     bold_mine: false,
 };
 const DARK_LOOK: Palette = Palette {
     bg: "#1e1e1e",
+    frame: "#0e0e0f",
     sidebar: "#262628",
     surface: "#3a3a3c",
     selected: "#0870eb",
@@ -150,13 +152,13 @@ const DARK_LOOK: Palette = Palette {
     field_focus: "#2c2c2e",
     scrim: "#1c1c1e",
     scrim_ink: "#ffffff",
-    grip: "#5a5a5e",
     skeleton: "#2c2c2e",
     tones: GRAYS,
     bold_mine: false,
 };
 const KANAGAWA: Palette = Palette {
     bg: "#1f1f28",
+    frame: "#16161d",
     sidebar: "#1a1a22",
     surface: "#2a2a37",
     selected: "#223249",
@@ -178,7 +180,6 @@ const KANAGAWA: Palette = Palette {
     field_focus: "#2d2d3b",
     scrim: "#16161d",
     scrim_ink: "#ece6c8",
-    grip: "#54546d",
     skeleton: "#23232e",
     tones: [
         "#d27e99", "#7e9cd8", "#98bb6c", "#e6c384", "#957fb8", "#7aa89f", "#ffa066", "#938aa9",
@@ -206,15 +207,20 @@ pub fn tone(i: usize) -> &'static str {
 }
 
 // Graphical metrics, in logical pixels.
-pub const LIST_TOP: f32 = 86.0;
-pub const ROW_H: f32 = 48.0;
+pub const LIST_TOP: f32 = 56.0;
+pub const ROW_H: f32 = 64.0;
+/// The search field's height and the compose button's width, at the top of
+/// the list.
+pub const SEARCH_BOTTOM: f32 = 48.0;
+pub const COMPOSE_W: f32 = 48.0;
 /// The app frame's outer corners, in pixels, and the padding inside it
 /// (beyond CORE's own 8) that keeps the panes clear of the curve.
 pub const WINDOW_RADIUS: u16 = 22;
 pub const WINDOW_PADDING: u16 = 6;
 /// The panes' corners inside the frame, in logical pixels.
-const PANE_RADIUS: f32 = 10.0;
-const CHAR: f32 = 0.6;
+const PANE_RADIUS: f32 = 12.0;
+/// The thread's To: band.
+const HEADER_H: f32 = 52.0;
 /// Message text weight: see `Palette::bold_mine`.
 fn bubble_bold(mine: bool) -> bool {
     mine && pal().bold_mine
@@ -242,8 +248,7 @@ pub fn list_time(ts: i64) -> String {
     match days_ago(ts) {
         Some(0) => clock(ts),
         Some(1) => "Yesterday".into(),
-        Some(2..=6) => z.strftime("%a").to_string(),
-        _ if z.year() == Zoned::now().year() => z.strftime("%b %-d").to_string(),
+        Some(2..=6) => z.strftime("%A").to_string(),
         _ => z.strftime("%-m/%-d/%y").to_string(),
     }
 }
@@ -633,17 +638,17 @@ impl Paint {
             self.s.fill(r, color, radius);
         }
     }
-    /// The whole surface as a pane on the frame, rounded at the top, the
-    /// bottom or both.
-    fn pane(&mut self, color: &str, top: bool, bottom: bool) {
+    /// The whole surface as a pane on the frame, rounded at the corners
+    /// given (top left, top right, bottom right, bottom left) and square
+    /// where it meets another pane.
+    fn pane(&mut self, color: &str, round: [bool; 4]) {
         let (w, h) = (self.w(), self.h());
         self.fill(0.0, 0.0, w, h, color, PANE_RADIUS);
-        if !top {
-            self.fill(0.0, 0.0, w, (h / 2.0).min(PANE_RADIUS + 1.0), color, 0.0);
-        }
-        if !bottom {
-            let band = (h / 2.0).min(PANE_RADIUS + 1.0);
-            self.fill(0.0, h - band, w, band, color, 0.0);
+        let c = (PANE_RADIUS + 1.0).min(w / 2.0).min(h / 2.0);
+        for (i, (x, y)) in [(0.0, 0.0), (w - c, 0.0), (w - c, h - c), (0.0, h - c)].into_iter().enumerate() {
+            if !round[i] {
+                self.fill(x, y, c, c, color, 0.0);
+            }
         }
     }
     fn circle(&mut self, x: f32, y: f32, d: f32, color: &str) {
@@ -790,51 +795,41 @@ impl Paint {
 pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     app.scale = (f32::from(size[0]) / (f32::from(app.sidebar_cols) * 8.0)).max(0.5);
     app.sidebar_px = size;
-    let mut p = Paint::new(size, app.scale, pal().surface);
+    let mut p = Paint::new(size, app.scale, pal().frame);
     let (w, h) = (p.w(), p.h());
-    p.pane(pal().sidebar, true, true);
+    p.pane(pal().sidebar, [true, false, false, true]);
+    // The hairline where the list meets the thread.
+    p.fill(w - 1.0, 0.0, 1.0, h, pal().line, 0.0);
     p.cursor(0.0, 0.0, w, h, Cursor::Default);
-    p.cursor(w - 44.0, 0.0, 44.0, 38.0, Cursor::Pointer);
-    p.cursor(10.0, 44.0, w - 20.0, 30.0, Cursor::Text);
-    // Resize handle on the right edge.
-    let grip = if app.dragging { pal().accent } else { pal().grip };
-    p.fill(w - 5.0, h / 2.0 - 22.0, 3.0, 44.0, grip, 1.5);
-
-    // Brand row.
-    p.mono(16.0, 12.0, 60.0, 18.0, "STAR", pal().high, 12.0, true);
-    p.mono(16.0 + 4.0 * 12.0 * CHAR, 12.0, 20.0, 18.0, "/", pal().accent, 12.0, true);
-    p.mono(16.0 + 5.0 * 12.0 * CHAR, 12.0, 90.0, 18.0, "MESSAGES", pal().high, 12.0, true);
-    let unread = app.total_unread();
-    if unread > 0 {
-        p.right(w - 150.0, 12.0, 104.0, 18.0, &format!("{unread} unread"), pal().dim, 11.0, false);
+    p.cursor(w - COMPOSE_W, 0.0, COMPOSE_W, SEARCH_BOTTOM, Cursor::Pointer);
+    p.cursor(12.0, 14.0, w - 12.0 - COMPOSE_W, 30.0, Cursor::Text);
+    // Resize handle on the right edge, shown while it is dragged.
+    if app.dragging {
+        p.fill(w - 5.0, h / 2.0 - 22.0, 3.0, 44.0, pal().accent, 1.5);
     }
-    p.circle(w - 40.0, 7.0, 28.0, pal().accent);
-    p.centered(w - 40.0, 10.0, 28.0, 22.0, "+", pal().on_accent, 16.0, true);
 
-    // Search.
+    // Search, and the compose button beside it.
     let search_on = app.searching && app.focused == "chats";
-    p.fill(10.0, 44.0, w - 20.0, 30.0, pal().surface, 8.0);
+    let (sx, sy, sw, sh) = (12.0, 14.0, w - 12.0 - COMPOSE_W, 30.0);
+    p.fill(sx, sy, sw, sh, pal().line, 8.0);
     if search_on {
-        p.border(10.0, 44.0, w - 20.0, 30.0, pal().accent, 8.0);
+        p.border(sx, sy, sw, sh, pal().accent, 8.0);
     }
-    p.border(21.0, 53.0, 10.0, 10.0, pal().dim, 5.0);
-    p.fill(30.0, 62.0, 4.0, 2.0, pal().dim, 1.0);
+    p.border(sx + 10.0, sy + 8.0, 10.0, 10.0, pal().dim, 5.0);
+    p.fill(sx + 18.5, sy + 17.0, 4.0, 2.0, pal().dim, 1.0);
     let label = if app.query.is_empty() && !search_on {
         "Search".to_string()
     } else {
         app.query.clone()
     };
     let color = if app.query.is_empty() && !search_on { pal().dim } else { pal().ink };
-    let shown = p.fit(&label, w - 96.0, 13.0);
-    p.text(42.0, 49.0, w - 90.0, 20.0, &shown, color, 13.0, false);
+    let shown = p.fit(&label, sw - 40.0, 13.0);
+    p.text(sx + 28.0, sy + 5.0, sw - 34.0, 20.0, &shown, color, 13.0, false);
     if search_on {
-        let cx = 42.0 + p.tw(&shown, 13.0) + 1.0;
-        p.fill(cx, 50.0, 2.0, 18.0, pal().accent, 0.0);
+        let cx = sx + 28.0 + p.tw(&shown, 13.0) + 1.0;
+        p.fill(cx, sy + 6.0, 2.0, 18.0, pal().accent, 0.0);
     }
-    let chip = if search_on || !app.query.is_empty() { "esc" } else { "/" };
-    let cw = p.tw(chip, 10.0) + 10.0;
-    p.fill(w - 20.0 - cw - 6.0, 51.0, cw, 16.0, pal().line, 4.0);
-    p.centered(w - 20.0 - cw - 6.0, 51.0, cw, 16.0, chip, pal().dim, 10.0, false);
+    compose_icon(&mut p, w - COMPOSE_W + 15.0, sy + 6.0, pal().dim);
 
     // Conversations.
     let rows = (((h - LIST_TOP) / ROW_H).floor().max(1.0)) as usize;
@@ -843,9 +838,10 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         for i in 0..rows.min(12) {
             let y = LIST_TOP + i as f32 * ROW_H;
             let a = [70.0, 55.0, 82.0, 48.0, 64.0, 76.0, 52.0, 60.0, 72.0, 44.0, 68.0, 58.0][i];
-            p.circle(16.0, y + 8.0, 32.0, pal().surface);
-            p.fill(58.0, y + 13.0, (w - 80.0) * a / 100.0 * 0.6, 8.0, pal().surface, 4.0);
-            p.fill(58.0, y + 28.0, (w - 80.0) * a / 100.0, 8.0, pal().skeleton, 4.0);
+            p.circle(36.0, y + 11.0, 42.0, pal().surface);
+            p.fill(88.0, y + 14.0, (w - 110.0) * a / 100.0 * 0.6, 9.0, pal().surface, 4.0);
+            p.fill(88.0, y + 32.0, (w - 110.0) * a / 100.0, 8.0, pal().skeleton, 4.0);
+            p.fill(88.0, y + 46.0, (w - 110.0) * a / 100.0 * 0.7, 8.0, pal().skeleton, 4.0);
         }
         return with_grip(p);
     }
@@ -856,51 +852,62 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let selected = app.selected_index();
     let top = app.list_top.min(app.visible.len().saturating_sub(1));
     let shown: Vec<(usize, usize)> = app.visible.iter().copied().enumerate().skip(top).take(rows + 1).collect();
+    let focused = app.focused == "chats";
     for (row, ci) in shown {
         let c: &Convo = &app.convos[ci].clone();
         let y = LIST_TOP + (row - top) as f32 * ROW_H;
-        let focused = app.focused == "chats";
-        p.cursor(6.0, y, w - 12.0, ROW_H - 2.0, Cursor::Pointer);
+        let (rx, rw) = (8.0, w - 17.0);
+        p.cursor(rx, y, rw, ROW_H - 1.0, Cursor::Pointer);
         // On a selection in the accent colour (Messages' blue row) all the
         // row's ink turns to `sel_ink`.
         let sel = Some(row) == selected;
         let solid = sel && pal().selected == pal().accent;
         let ink = |normal: &'static str| if solid { pal().sel_ink } else { normal };
         if sel {
-            p.fill(6.0, y, w - 12.0, ROW_H - 2.0, pal().selected, 8.0);
+            p.fill(rx, y, rw, ROW_H - 1.0, pal().selected, 8.0);
             if focused && !solid {
-                p.fill(6.0, y + 10.0, 3.0, ROW_H - 22.0, pal().accent, 1.5);
+                p.fill(rx, y + 12.0, 3.0, ROW_H - 25.0, pal().accent, 1.5);
             }
         }
-        let photo = (!c.group).then(|| c.members.first().cloned()).flatten();
-        if !photo.is_some_and(|h| face(&mut p, app, &h, 16.0, y + 7.0, 32.0, 0.0)) {
-            p.circle(16.0, y + 7.0, 32.0, tone(c.tone));
-            p.centered(16.0, y + 13.0, 32.0, 20.0, &c.initials, pal().on_accent, 11.0, true);
-        }
+        // Unread: a blue dot in the margin.
         let unread = app.unread(c);
+        if unread > 0 && !solid {
+            p.circle(rx + 13.0, y + ROW_H / 2.0 - 5.0, 9.0, pal().accent);
+        }
+        let (ax, ad) = (rx + 28.0, 42.0);
+        let ay = y + (ROW_H - 1.0 - ad) / 2.0;
+        let photo = (!c.group).then(|| c.members.first().cloned()).flatten();
+        if !photo.is_some_and(|h| face(&mut p, app, &h, ax, ay, ad, 0.0)) {
+            p.circle(ax, ay, ad, tone(c.tone));
+            p.centered(ax, ay + 11.0, ad, 20.0, &c.initials, pal().on_accent, 15.0, true);
+        }
+        let tx = ax + ad + 10.0;
+        let right = rx + rw - 10.0;
         let time = list_time(c.date);
-        let time_w = p.tw(&time, 11.0) + 4.0;
-        let name_w = w - 62.0 - 18.0 - time_w - 6.0;
-        p.text(58.0, y + 6.0, name_w, 20.0, &p.fit(&c.title, name_w, 13.0), ink(pal().high), 13.0, unread > 0);
-        p.right(w - 18.0 - time_w, y + 7.0, time_w, 18.0, &time, ink(if unread > 0 { pal().accent } else { pal().dim }), 11.0, false);
-        let mut tail = 0.0;
-        if unread > 0 {
-            let label = if unread > 99 { "99+".to_string() } else { unread.to_string() };
-            let bw = (p.tw(&label, 10.0) + 10.0).max(16.0);
-            p.fill(w - 18.0 - bw, y + 26.0, bw, 16.0, ink(pal().accent), 8.0);
-            p.centered(w - 18.0 - bw, y + 26.0, bw, 16.0, &label, if solid { pal().accent } else { pal().on_accent }, 10.0, true);
-            tail += bw + 6.0;
+        let time_w = p.tw(&time, 12.0) + 4.0;
+        let name_w = (right - tx - time_w - 6.0).max(10.0);
+        p.text(tx, y + 8.0, name_w, 20.0, &p.fit(&c.title, name_w, 13.0), ink(pal().high), 13.0, true);
+        p.right(right - time_w, y + 9.0, time_w, 18.0, &time, ink(pal().dim), 12.0, false);
+        // The preview, over two lines.
+        let pw = right - tx;
+        let lines = p.wrap_ranges(&c.preview, pw, 12.0, false);
+        for (i, r) in lines.iter().take(2).enumerate() {
+            let t = if i == 1 && lines.len() > 2 { p.fit(&c.preview[r.start..], pw, 12.0) } else { c.preview[r.clone()].to_string() };
+            p.text(tx, y + 28.0 + i as f32 * 16.0, pw + 4.0, 16.0, &t, ink(pal().dim), 12.0, false);
         }
-        if c.is_sms() {
-            let label = if c.service == "RCS" { "RCS" } else { "SMS" };
-            let tw = p.tw(label, 10.0) + 2.0;
-            p.right(w - 18.0 - tail - tw, y + 26.0, tw, 16.0, label, ink(pal().green), 10.0, true);
-            tail += tw + 6.0;
-        }
-        let preview_w = w - 58.0 - 18.0 - tail;
-        p.text(58.0, y + 25.0, preview_w, 18.0, &p.fit(&c.preview, preview_w, 12.0), ink(pal().muted), 12.0, false);
     }
     with_grip(p)
+}
+
+/// A square with a pencil across its corner, 18 logical pixels wide.
+fn compose_icon(p: &mut Paint, x: f32, y: f32, color: &str) {
+    p.border(x, y + 2.0, 15.0, 15.0, color, 3.0);
+    // Clear the corner the pencil crosses, then draw the pencil.
+    p.fill(x + 8.0, y + 1.0, 9.0, 8.0, pal().sidebar, 0.0);
+    for i in 0..9 {
+        let f = i as f32;
+        p.fill(x + 7.0 + f, y + 10.0 - f, 2.6, 2.6, color, 1.0);
+    }
 }
 
 /// How far the list's drag handle reaches into the list and into the pane
@@ -926,8 +933,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     app.pick_slots.clear();
     app.picker_rect = [0.0; 4];
     let k = app.scale;
-    let mut p = Paint::new(size, k, pal().surface);
-    p.pane(pal().bg, !app.new_mode, false);
+    let mut p = Paint::new(size, k, pal().frame);
+    p.pane(pal().bg, [false, !app.new_mode, false, false]);
     let (w, h) = (p.w(), p.h());
     p.cursor(0.0, 0.0, w, h, Cursor::Default);
     // The list's drag handle reaches a little way into the thread.
@@ -948,8 +955,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
 
     // Messages, laid out top-down then anchored to the bottom.
     let pad = 22.0;
-    let max_bubble = ((w - 2.0 * pad) * 0.66).max(120.0);
-    let line_h = 18.0;
+    let max_bubble = ((w - 2.0 * pad) * 0.66).clamp(120.0, 400.0);
+    let line_h = 19.0;
     let blocks = blocks(app);
     struct Placed {
         y: f32,
@@ -966,9 +973,9 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
             Block::Name(..) => (8.0, 15.0, vec![]),
             Block::Bubble { text, mine, first, reactions, indent, .. } => {
                 let avail = max_bubble - if *indent { 30.0 } else { 0.0 };
-                let lines = p.wrap_ranges(text, avail - 24.0, 13.0, bubble_bold(*mine));
+                let lines = p.wrap_ranges(text, avail - 24.0, 14.0, bubble_bold(*mine));
                 let gap = if !reactions.is_empty() { 14.0 } else if *first { 6.0 } else { 2.0 };
-                (gap, lines.len() as f32 * line_h + 12.0, lines)
+                (gap, lines.len() as f32 * line_h + 14.0, lines)
             }
             Block::Attachment { image: true, size, .. } => (4.0, size.1, vec![]),
             Block::Attachment { .. } => (4.0, 40.0, vec![]),
@@ -979,7 +986,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         y += height;
     }
     let content = y + 10.0;
-    let area_top = 50.0;
+    let area_top = HEADER_H;
     let area = h - area_top;
     let step = 36.0;
     let max_scroll = ((content - area) / step).ceil().max(0.0) as u32;
@@ -1014,8 +1021,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
             }
             Block::Bubble { guid, text, mine, sms, last, reactions, avatar, indent, faded, .. } => {
                 let bold = bubble_bold(*mine);
-                let text_w = pl.lines.iter().map(|l| p.twb(&text[l.clone()], 13.0, bold)).fold(0.0, f32::max);
-                let bw = (text_w + 26.0).max(36.0);
+                let text_w = pl.lines.iter().map(|l| p.twb(&text[l.clone()], 14.0, bold)).fold(0.0, f32::max);
+                let bw = (text_w + 25.0).max(36.0);
                 let bx = if *mine { w - pad - bw } else { pad + if *indent { 30.0 } else { 0.0 } };
                 let bg = if *mine {
                     if *sms { pal().green } else { pal().accent }
@@ -1030,15 +1037,15 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     if app.tapbar.as_ref().is_some_and(|t| t.guid == *guid) {
                         tapbar_at = Some((bx, top, bw, pl.h, *mine));
                     }
-                    p.fill(bx, top, bw, pl.h, &bg, 15.0);
+                    p.fill(bx, top, bw, pl.h, &bg, 18.0);
                     if *last {
                         tail(&mut p, bx, bw, top, top + pl.h, &bg, *mine);
                     }
                     let hit = crate::select::TextHit {
                         guid: guid.clone(),
                         text: text.clone(),
-                        lines: pl.lines.iter().enumerate().map(|(i, r)| ([bx + 12.0, top + 6.0 + i as f32 * line_h, bw - 18.0, line_h], r.clone())).collect(),
-                        px: p.px(13.0),
+                        lines: pl.lines.iter().enumerate().map(|(i, r)| ([bx + 12.0, top + 7.0 + i as f32 * line_h, bw - 18.0, line_h], r.clone())).collect(),
+                        px: p.px(14.0),
                         k: p.k,
                         bold,
                         clip_top: area_top,
@@ -1057,7 +1064,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                         if let Some((sx, sw)) = selected.as_ref().and_then(|s| span(s.start, s.end)) {
                             p.fill(sx, ly, sw, lh, &mix(ink, &bg, 0.55), 3.0);
                         }
-                        p.text(lx, ly, bw - 18.0, lh, &text[r.clone()], ink, 13.0, bold);
+                        p.text(lx, ly, bw - 18.0, lh, &text[r.clone()], ink, 14.0, bold);
                         p.cursor(lx, ly, hit.width(r.clone()), lh, Cursor::Text);
                         for (lr, url) in &links {
                             if let Some((ux, uw)) = span(lr.start, lr.end) {
@@ -1117,7 +1124,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                 }
                 let label = &label;
                 if top >= area_top - ah + 20.0 {
-                    p.fill(ax, top, aw, ah, pal().surface, 15.0);
+                    p.fill(ax, top, aw, ah, pal().surface, 18.0);
                     if *image {
                         p.border(ax + aw / 2.0 - 11.0, top + 40.0, 22.0, 18.0, pal().muted, 4.0);
                         p.circle(ax + aw / 2.0 - 5.0, top + 45.0, 5.0, pal().muted);
@@ -1327,42 +1334,32 @@ fn draw_picker(p: &mut Paint, app: &mut App, w: f32, h: f32) {
 /// The composer's smiley button, inside the field's right end, in logical
 /// coordinates of a composer `w` wide.
 pub fn smiley_box(w: f32) -> [f32; 4] {
-    let (pad, button) = (22.0, 34.0);
-    let fw = (w - 2.0 * pad - button - 10.0).max(60.0);
-    [pad + fw - 36.0, 0.0, 34.0, 200.0]
+    let [fx, fw] = field_span(w);
+    [fx + fw - 34.0, 0.0, 32.0, 200.0]
 }
+/// The composer's field, left edge and width, beside the + button.
+fn field_span(w: f32) -> [f32; 2] {
+    let fx = COMPOSER_PAD + PLUS_D + 10.0;
+    [fx, (w - fx - COMPOSER_PAD).max(60.0)]
+}
+const COMPOSER_PAD: f32 = 16.0;
+const PLUS_D: f32 = 30.0;
+/// The + button's right edge: clicks left of it are on the button.
+pub const PLUS_RIGHT: f32 = COMPOSER_PAD + PLUS_D + 5.0;
 
 /// scrolled up behind it never show over it.
 fn thread_header(p: &mut Paint, app: &mut App, convo: &model::Convo, w: f32) {
-    // Rounded at the top with the pane, square where it meets the thread.
-    let r = if app.new_mode { 0.0 } else { PANE_RADIUS };
-    p.fill(0.0, 0.0, w, 49.0, pal().bg, r);
-    p.fill(0.0, r, w, 49.0 - r, pal().bg, 0.0);
-    let mut x = 18.0;
-    if convo.group && !convo.members.is_empty() {
-        for (i, m) in convo.members.iter().take(3).enumerate() {
-            let name = app.contacts.display(m);
-            let t = model::tone_for(&format!("h:{}", model::handle_key(m)));
-            p.circle(x - 2.0, 12.0, 26.0, pal().bg);
-            if !face(p, app, m, x, 14.0, 22.0, 0.0) {
-                p.circle(x, 14.0, 22.0, tone(t));
-                p.centered(x, 17.0, 22.0, 16.0, &model::initials(&name), pal().on_accent, 9.0, true);
-            }
-            x += if i + 1 < convo.members.len().min(3) { 16.0 } else { 30.0 };
-        }
-    } else {
-        let photo = convo.members.first().is_some_and(|m| face(p, app, m, x, 10.0, 30.0, 0.0));
-        if !photo {
-            p.circle(x, 10.0, 30.0, tone(convo.tone));
-            p.centered(x, 15.0, 30.0, 20.0, &convo.initials, pal().on_accent, 11.0, true);
-        }
-        x += 40.0;
-    }
-    let name_w = p.twb(&convo.title, 14.0, true).min(w * 0.45);
-    p.text(x, 14.0, name_w + 4.0, 22.0, &p.fit(&convo.title, w * 0.45, 14.0), pal().high, 14.0, true);
-    let sub_x = x + name_w + 14.0;
-    p.text(sub_x, 16.0, (w - sub_x - 16.0).max(0.0), 18.0, &p.fit(&convo.subtitle, w - sub_x - 16.0, 12.0), pal().dim, 12.0, false);
-    p.fill(0.0, 49.0, w, 1.0, pal().surface, 0.0);
+    // Opaque, leaving the pane's rounded top-right corner alone.
+    let r = if app.new_mode { 0.0 } else { PANE_RADIUS + 1.0 };
+    p.fill(0.0, r, w, HEADER_H - r, pal().bg, 0.0);
+    p.fill(0.0, 0.0, w - r, r, pal().bg, 0.0);
+    let (x, y) = (18.0, (HEADER_H - 20.0) / 2.0);
+    let to_w = p.tw("To:", 13.0) + 6.0;
+    p.text(x, y, to_w, 20.0, "To:", pal().dim, 13.0, false);
+    let name_x = x + to_w;
+    let name = p.fit(&convo.title, (w - name_x - 18.0).max(10.0), 13.0);
+    p.text(name_x, y, w - name_x - 14.0, 20.0, &name, pal().high, 13.0, true);
+    p.fill(0.0, HEADER_H - 1.0, w, 1.0, pal().line, 0.0);
 }
 
 // ---------------------------------------------------------------- native: viewer
@@ -1533,7 +1530,7 @@ fn new_message(p: &mut Paint, app: &mut App, w: f32, h: f32) {
 
 pub fn native_footer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = (f32::from(size[1]) / 24.0).max(0.5);
-    let mut p = Paint::new(size, k, pal().surface);
+    let mut p = Paint::new(size, k, pal().frame);
     let (w, h) = (p.w(), p.h());
     // One line, centred like the renderer badge seated at its right end.
     let ty = (h - 16.0) / 2.0;
@@ -1591,25 +1588,25 @@ fn composer_state(app: &App) -> (bool, bool, &'static str) {
 /// takes the conversation's colour (blue iMessage, green SMS).
 pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = app.scale;
-    let mut p = Paint::new(size, k, pal().surface);
-    p.pane(pal().bg, false, true);
+    let mut p = Paint::new(size, k, pal().frame);
+    p.pane(pal().bg, [false, false, true, false]);
     let (w, h) = (p.w(), p.h());
     app.composer_width = size[0];
     let focused = app.focused == "composer";
     let (enabled, sms, placeholder) = composer_state(app);
-    p.fill(0.0, 0.0, w, 1.0, pal().surface, 0.0);
-
-    let pad = 22.0;
-    let button = 34.0;
-    let (fx, fy) = (pad, 9.0);
-    let (fw, fh) = ((w - 2.0 * pad - button - 10.0).max(60.0), (h - 18.0).max(20.0));
+    let _ = sms;
+    let chips = if app.attachments.is_empty() { 0.0 } else { 30.0 };
+    let [fx, fw] = field_span(w);
+    let lines = app.composer_rows().len().clamp(1, 6) as f32;
+    let fh = (lines * 18.0 + 16.0 + chips).min(h - 8.0);
+    // A little nearer the thread than the window's edge, as in Messages.
+    let fy = ((h - fh) / 2.0 - 3.0).max(4.0);
     let radius = 17.0_f32.min(fh / 2.0);
     p.fill(fx, fy, fw, fh, if focused || app.drop_hover { pal().field_focus } else { pal().field }, radius);
     p.border(fx, fy, fw, fh, if focused || app.drop_hover { pal().accent } else { pal().line }, radius);
 
     // Files to send, as chips across the top of the field.
     app.chip_hits.clear();
-    let chips = if app.attachments.is_empty() { 0.0 } else { 30.0 };
     if chips > 0.0 {
         let (cy, ch) = (fy + 7.0, 24.0);
         let mut x = fx + 10.0;
@@ -1632,7 +1629,7 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         }
     }
 
-    let inner = fw - 64.0;
+    let inner = fw - 54.0;
     app.composer_fit = Some((inner * k, p.px(13.0)));
     let rows = app.composer_rows();
     let text = &app.composer.text;
@@ -1641,7 +1638,7 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let visible = rows.len().clamp(1, 6);
     let first = row.saturating_sub(visible - 1);
     let top = fy + chips + (fh - chips - visible as f32 * line_h) / 2.0;
-    let tx = fx + 17.0;
+    let tx = fx + 14.0;
     let placeholder = if app.drop_hover {
         "Drop to add to the message"
     } else if !app.attachments.is_empty() {
@@ -1667,8 +1664,7 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         }
     }
 
-    let ready = enabled && (!text.trim().is_empty() || !app.attachments.is_empty());
-    p.cursor(0.0, fy + chips, w - 60.0, h - fy - chips, if enabled { Cursor::Text } else { Cursor::NotAllowed });
+    p.cursor(PLUS_RIGHT, fy + chips, w - PLUS_RIGHT, h - fy - chips, if enabled { Cursor::Text } else { Cursor::NotAllowed });
     // Emoji: the picker opens over the thread.
     let [ex, _, ew, _] = smiley_box(w);
     let open = app.picker.as_ref().is_some_and(|p| p.target == crate::react::Target::Composer);
@@ -1679,13 +1675,13 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     }
     p.centered(ex, mid - 11.0, ew, 22.0, "🙂", pal().ink, 15.0, false);
     p.cursor(ex, 0.0, ew, h, Cursor::Pointer);
-    p.cursor(w - 60.0, 0.0, 60.0, h, if ready { Cursor::Pointer } else { Cursor::Default });
+    // + : how to add files (drag them in or paste them).
+    let py = fy + fh - (fh / 2.0).min(17.0) - PLUS_D / 2.0;
+    p.circle(COMPOSER_PAD, py, PLUS_D, pal().line);
+    p.fill(COMPOSER_PAD + 8.0, py + 14.0, 14.0, 2.0, pal().dim, 1.0);
+    p.fill(COMPOSER_PAD + 14.0, py + 8.0, 2.0, 14.0, pal().dim, 1.0);
+    p.cursor(0.0, 0.0, PLUS_RIGHT, h, if enabled { Cursor::Pointer } else { Cursor::Default });
     p.cursor(0.0, 0.0, GRIP_OUT, h, Cursor::ColumnResize);
-    let bx = w - pad - button;
-    let by = fy + fh / 2.0 - button / 2.0;
-    let color = if !ready { pal().surface } else if sms { pal().green } else { pal().accent };
-    p.circle(bx, by, button, color);
-    p.centered(bx, by + 7.0, button, 20.0, "↑", if ready { pal().on_accent } else { pal().dim }, 16.0, true);
     p.finish()
 }
 

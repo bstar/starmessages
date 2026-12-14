@@ -185,9 +185,14 @@ fn look_theme(look: draw::Look) -> Result<Theme> {
         theme.accent = hex(p.accent)?;
         theme.border = hex(p.line)?;
         theme.divider = hex(p.line)?;
-        theme.panel_bg = hex(p.surface)?;
         theme.panel_fg = hex(p.ink)?;
     }
+    // The frame around the window, so the panes' rounded corners show.
+    theme.bg = hex(p.frame)?;
+    theme.panel_bg = hex(p.frame)?;
+    theme.header_bg = theme.bg;
+    theme.titlebar_active_bg = theme.bg;
+    theme.titlebar_inactive_bg = theme.bg;
     let bg = theme.bg;
     theme.status_bg = bg;
     theme.row_bg = bg;

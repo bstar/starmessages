@@ -1149,20 +1149,24 @@ impl App {
         } else {
             f32::from(self.sidebar_px[0])
         };
-        let (brand, search, top, row) = if self.graphical {
-            (38.0, 78.0, crate::draw::LIST_TOP, crate::draw::ROW_H)
+        let (search, top, row) = if self.graphical {
+            (crate::draw::SEARCH_BOTTOM, crate::draw::LIST_TOP, crate::draw::ROW_H)
         } else {
-            (1.0, 2.0, 3.0, 2.0)
+            (2.0, 3.0, 2.0)
         };
-        if py < brand {
-            if px > width - if self.graphical { 44.0 } else { 6.0 } {
+        if !self.graphical && py < 1.0 {
+            if px > width - 6.0 {
                 self.start_new();
             }
             return;
         }
         if py < search {
-            self.searching = true;
-            self.focus("chats");
+            if self.graphical && px > width - crate::draw::COMPOSE_W {
+                self.start_new();
+            } else {
+                self.searching = true;
+                self.focus("chats");
+            }
             return;
         }
         if py >= top {
@@ -1238,7 +1242,8 @@ impl App {
                     .gap(0),
             ],
         )
-        .gap(1)
+        // One window: the list and the thread meet at a hairline.
+        .gap(if self.graphical { 0 } else { 1 })
         .height(Size::fill(6));
         // The panes keep clear of the rounded corners; the footer runs below
         // them in the window's bottom margin, with room above its text.
@@ -1637,13 +1642,18 @@ impl App {
         }
         if self.graphical {
             let [sx, _, sw, _] = crate::draw::smiley_box(right);
-            let lx = f32::from(x) / k;
             if lx >= sx && lx < sx + sw {
                 self.toggle_picker(crate::react::Target::Composer);
                 return;
             }
         }
-        if f32::from(x) / k > right - if self.graphical { 60.0 } else { 4.0 } {
+        if self.graphical {
+            // The + button: files come in by dragging or pasting.
+            if lx < crate::draw::PLUS_RIGHT {
+                self.status = "Drag files onto the window, or paste them, to add them".into();
+                self.touch();
+            }
+        } else if f32::from(x) > right - 4.0 {
             self.send();
         }
     }
