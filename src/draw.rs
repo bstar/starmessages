@@ -158,9 +158,9 @@ const DARK_LOOK: Palette = Palette {
     bold_mine: false,
 };
 const KANAGAWA: Palette = Palette {
-    bg: "#1f1f28",
-    frame: "#16161d",
-    sidebar: "#1a1a22",
+    bg: "#1a1a22",
+    frame: "#1f1f28",
+    sidebar: "#16161d",
     surface: "#2a2a37",
     selected: "#223249",
     sel_ink: "#dcd7ba",
