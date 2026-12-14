@@ -341,7 +341,11 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
 
 fn main() -> Result<()> {
     alsa_plugins();
+    vulkan_drivers();
     let first = std::env::args().nth(1);
+    if first.as_deref() == Some("--gpu-check") {
+        return gpu_check();
+    }
     // CORE's relay re-executes the binary with its own flags.
     let relay = first.as_deref().is_some_and(|s| {
         matches!(s, "--serve" | "--graphical-relay" | "--sessions" | "--attach")
@@ -404,6 +408,33 @@ fn alsa_plugins() {
         // SAFETY: called first in main, while this is the only thread.
         unsafe { std::env::set_var("ALSA_PLUGIN_DIR", dir) };
     }
+}
+
+/// The system's Vulkan drivers are built for its own C library and named
+/// without a path, so this Nix-built program cannot load them. Add the
+/// matching Mesa drivers the build saw, unless the user chose drivers.
+fn vulkan_drivers() {
+    let Some(files) = option_env!("STARMESSAGES_VULKAN_DRIVERS").filter(|d| !d.is_empty()) else {
+        return;
+    };
+    let chosen = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    let present: Vec<&str> = files.split(':').filter(|f| std::path::Path::new(f).is_file()).collect();
+    if !chosen && !present.is_empty() {
+        // SAFETY: called first in main, while this is the only thread.
+        unsafe { std::env::set_var("VK_ADD_DRIVER_FILES", present.join(":")) };
+    }
+}
+
+/// Which scene renderer this machine gets: `starmessages --gpu-check`.
+fn gpu_check() -> Result<()> {
+    use starcore::terminal_graphics::renderer::{Backend, SceneRenderer};
+    match SceneRenderer::new(Backend::Gpu) {
+        Ok(r) => println!("{:?}", r.backend()),
+        Err(e) => println!("no GPU: {e:#}"),
+    }
+    Ok(())
 }
 
 /// Terminal messages CORE does not read itself: file drops (OSC 72) and

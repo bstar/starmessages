@@ -12,6 +12,13 @@
         # own GPU driver.
         gpuLibraries = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.vulkan-loader ];
         gpuRpath = pkgs.lib.makeLibraryPath gpuLibraries;
+        # The system's own Vulkan drivers are built for its C library and
+        # named without a path, so this Nix-built program cannot load them.
+        # Mesa's hardware drivers from the same nixpkgs can; the binary
+        # remembers them and adds them to the loader's list (see main.rs).
+        vulkanDrivers = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux
+          (pkgs.lib.concatMapStringsSep ":" (n: "${pkgs.mesa}/share/vulkan/icd.d/${n}_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json")
+            [ "radeon" "intel" "nouveau" ]);
         # Videos play in the window through CORE's media frontend: FFmpeg
         # decodes (its bindings are generated with clang) and CPAL plays the
         # sound through ALSA. Nix's ALSA reaches PipeWire only through these
@@ -25,6 +32,7 @@
           LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
           BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.ffmpeg.dev}/include";
           STARMESSAGES_ALSA_PLUGIN_DIR = "${alsaPluginDir}";
+          STARMESSAGES_VULKAN_DRIVERS = vulkanDrivers;
         };
         mediaInputs = [ pkgs.ffmpeg ] ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.alsa-lib;
       in {
