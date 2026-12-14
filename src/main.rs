@@ -8,6 +8,7 @@ mod files;
 mod glyph;
 mod mac;
 mod model;
+mod menu;
 mod react;
 mod select;
 mod worker;
@@ -338,12 +339,42 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
             }
+            if overlay.as_deref().is_some_and(|o| o.starts_with("menu")) {
+                // The menu finds what was clicked from the last frame's layout.
+                ui.update(app.view(), Registry::new(app.commands())?)?;
+                ui.render_scene_with(viewport, false, &mut app)?;
+                if let Some(frame) = ui.current_frame() {
+                    app.layout(frame);
+                }
+                ui.render_scene_with(viewport, false, &mut app)?;
+            }
             if let Some(o) = &overlay {
                 // A bubble from the first pass: the newest incoming one.
                 let guid = app.thread.iter().rev().find(|m| !m.from_me && !m.text().is_empty()).map(|m| m.guid.clone());
                 match o.split_once(':').map_or((o.as_str(), ""), |(a, b)| (a, b)) {
-                    ("tapbar", _) => app.open_tapbar(guid.unwrap_or_default(), false),
-                    ("menu", _) => app.open_tapbar(guid.unwrap_or_default(), true),
+                    ("tapbar", _) => app.open_tapbar(guid.unwrap_or_default()),
+                    ("menu", what) => {
+                        // A right-click where the user would make one.
+                        let mid = |r: [f32; 4]| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+                        let (area, (x, y)) = match what {
+                            "chats" => (app.chats_area, (120.0, menu_row(&app))),
+                            "field" => (app.composer_area, (60.0, 18.0)),
+                            "photo" => (app.thread_area, app.hits.last().map_or((0.0, 0.0), |h| mid(h.2))),
+                            _ => {
+                                let g = guid.clone().unwrap_or_default();
+                                (app.thread_area, app.bubbles.iter().find(|b| b.guid == g).map_or((0.0, 0.0), |b| mid(b.rect)))
+                            }
+                        };
+                        if let Some([ax, ay, ..]) = area {
+                            let (column, row) = (ax + (x * app.scale) as u16, ay + (y * app.scale) as u16);
+                            let right = starcore::crossterm::event::MouseEventKind::Down(starcore::crossterm::event::MouseButton::Right);
+                            let ev = starcore::crossterm::event::MouseEvent { kind: right, column, row, modifiers: starcore::crossterm::event::KeyModifiers::NONE };
+                            app.menu_mouse(ev);
+                            if let Some(m) = app.menu.as_mut() {
+                                m.hover = m.entries.iter().position(|e| e.act.is_some());
+                            }
+                        }
+                    }
                     ("select", _) => {
                         // The newest incoming bubble's second word onward.
                         let guid = guid.unwrap_or_default();
@@ -710,4 +741,9 @@ fn check(host: &str) -> Result<()> {
         Err(e) => lap("reactions", format!("unknown: {e:#}")),
     }
     Ok(())
+}
+
+/// The middle of the list's third row, for a snapshot's menu.
+fn menu_row(app: &app::App) -> f32 {
+    draw::list_top(app.pins_shown()) + draw::ROW_H * 2.5
 }

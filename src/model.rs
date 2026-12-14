@@ -183,8 +183,36 @@ impl Convo {
 
 /// Mark the pinned conversations and put them first, in the order Messages
 /// shows them; the rest stay newest first.
-pub fn order_pins(convos: &mut [Convo], pins: &[String]) {
-    let rank = |c: &Convo| pins.iter().position(|p| c.named_by(p)).unwrap_or(usize::MAX);
+/// Pins made or taken away in this app, by conversation key, over the
+/// Mac's own list: Messages offers no way to change that from outside.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PinEdits {
+    pub pinned: Vec<String>,
+    pub unpinned: Vec<String>,
+}
+impl PinEdits {
+    pub fn set(&mut self, key: &str, pin: bool) {
+        self.pinned.retain(|k| k != key);
+        self.unpinned.retain(|k| k != key);
+        if pin {
+            self.pinned.push(key.to_string());
+        } else {
+            self.unpinned.push(key.to_string());
+        }
+    }
+}
+
+/// The Mac's pins first, in its order, then those pinned here.
+pub fn order_pins(convos: &mut [Convo], pins: &[String], edits: &PinEdits) {
+    let rank = |c: &Convo| {
+        if edits.unpinned.contains(&c.key) {
+            return usize::MAX;
+        }
+        pins.iter()
+            .position(|p| c.named_by(p))
+            .or_else(|| edits.pinned.iter().position(|k| *k == c.key).map(|i| pins.len() + i))
+            .unwrap_or(usize::MAX)
+    };
     for c in convos.iter_mut() {
         c.pinned = rank(c) != usize::MAX;
     }

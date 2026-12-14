@@ -231,6 +231,10 @@ pub struct App {
     /// Pasted text read through a paste event, to hand back as a paste.
     pub reinject: Option<String>,
     /// A ctrl+v clipboard read in progress (see `paste_local`).
+    /// The open right-click menu.
+    pub menu: Option<crate::menu::Menu>,
+    /// Pins changed in this app, saved in pins.json.
+    pin_edits: model::PinEdits,
     local_paste: Option<std::sync::mpsc::Receiver<Result<Vec<(String, Vec<u8>)>, String>>>,
     next_local: u64,
     awaiting_new: Option<String>,
@@ -285,6 +289,8 @@ impl App {
             clipboard: Default::default(),
             reinject: None,
             local_paste: None,
+            menu: None,
+            pin_edits: if demo { model::PinEdits::default() } else { load_state("pins.json") },
             outbox: vec![],
             viewer: None,
             viewer_box: [0.0; 4],
@@ -634,7 +640,7 @@ impl App {
         if self.files.is_some() {
             return false;
         }
-        if !self.dragging && (self.reaction_mouse(event) || self.select_mouse(event)) {
+        if !self.dragging && (self.menu_mouse(event) || self.reaction_mouse(event) || self.select_mouse(event)) {
             return true;
         }
         let (Some([ax, _, aw, _]), Some([hx, hy, hw, hh])) = (self.chats_area, self.handle_zone()) else {
@@ -728,6 +734,9 @@ impl App {
         self.thread_key.as_deref().and_then(|k| self.convo(k))
     }
     pub fn unread(&self, c: &Convo) -> u32 {
+        if self.seen.get(&c.key) == Some(&MARKED_UNREAD) {
+            return c.unread.max(1);
+        }
         if self.seen.get(&c.key).is_some_and(|&s| s >= c.last_id) {
             0
         } else {
@@ -843,7 +852,8 @@ impl App {
         self.touch();
     }
     fn mark_seen(&mut self, c: &Convo) {
-        if c.unread > 0 && self.seen.get(&c.key) != Some(&c.last_id) {
+        let forced = self.seen.get(&c.key) == Some(&MARKED_UNREAD);
+        if (c.unread > 0 || forced) && self.seen.get(&c.key) != Some(&c.last_id) {
             self.seen.insert(c.key.clone(), c.last_id);
             if !self.demo {
                 save_seen(&self.seen);
@@ -972,7 +982,7 @@ impl App {
             }
             Update::Chats(rows) => {
                 self.convos = model::merge(rows, &self.contacts);
-                model::order_pins(&mut self.convos, &self.pins);
+                model::order_pins(&mut self.convos, &self.pins, &self.pin_edits);
                 if let Some(key) = self.awaiting_new.clone() {
                     if self.convo(&key).is_some() {
                         self.awaiting_new = None;
@@ -996,7 +1006,7 @@ impl App {
             Update::Pins(pins) => {
                 if pins != self.pins {
                     self.pins = pins;
-                    model::order_pins(&mut self.convos, &self.pins);
+                    model::order_pins(&mut self.convos, &self.pins, &self.pin_edits);
                     self.refilter();
                 }
             }
@@ -1169,6 +1179,46 @@ impl App {
         if self.scroll > max {
             self.scroll = max;
         }
+    }
+
+    /// The conversation under a point in the list's logical pixels.
+    pub fn convo_at(&self, px: f32, py: f32) -> Option<String> {
+        let width = f32::from(self.sidebar_px[0]) / self.scale.max(0.1);
+        let pins = self.pins_shown();
+        let top = crate::draw::list_top(pins);
+        let index = if pins > 0 && py >= crate::draw::LIST_TOP && py < top {
+            crate::draw::pin_at(px, py, width, pins)?
+        } else if py >= top {
+            pins + self.list_top + ((py - top) / crate::draw::ROW_H) as usize
+        } else {
+            return None;
+        };
+        self.visible.get(index).map(|&i| self.convos[i].key.clone())
+    }
+    /// Pin or unpin here; the Mac's list is left alone.
+    pub fn set_pin(&mut self, key: &str, pin: bool) {
+        self.pin_edits.set(key, pin);
+        if !self.demo {
+            save_state("pins.json", &self.pin_edits);
+        }
+        model::order_pins(&mut self.convos, &self.pins, &self.pin_edits);
+        self.refilter();
+        self.touch();
+    }
+    /// Mark read, or unread until it is next opened.
+    pub fn set_read(&mut self, key: &str, read: bool) {
+        let Some(last) = self.convo(key).map(|c| c.last_id) else {
+            return;
+        };
+        self.seen.insert(key.to_string(), if read { last } else { MARKED_UNREAD });
+        if !self.demo {
+            save_seen(&self.seen);
+        }
+        self.touch();
+    }
+    /// A job for the media worker.
+    pub fn media_job(&mut self, job: Media) {
+        self.media.send(job).ok();
     }
 
     fn chats_pointer(&mut self, x: u16, y: u16) {
@@ -1523,6 +1573,9 @@ impl App {
         if self.viewer.is_some() {
             return self.viewer_key(key);
         }
+        if self.menu_key(key) {
+            return true;
+        }
         if self.reaction_key(key) {
             return true;
         }
@@ -1713,7 +1766,7 @@ impl App {
     /// ctrl+v. Kitty pastes on ctrl+shift+v, with paste events that read
     /// pictures too; ctrl+v reaches the app as a key, so on this computer's
     /// own Wayland desktop it reads the clipboard with wl-paste instead.
-    fn paste_local(&mut self) {
+    pub fn paste_local(&mut self) {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() || std::env::var_os("SSH_CONNECTION").is_some() {
             self.status = "Paste with ctrl+shift+v".into();
             self.touch();
@@ -1872,7 +1925,7 @@ impl App {
 }
 
 fn look_path() -> Option<PathBuf> {
-    seen_path().map(|p| p.with_file_name("theme"))
+    state_path("theme")
 }
 fn load_look() -> crate::draw::Look {
     look_path()
@@ -1881,7 +1934,7 @@ fn load_look() -> crate::draw::Look {
         .unwrap_or_default()
 }
 fn sidebar_path() -> Option<PathBuf> {
-    seen_path().map(|p| p.with_file_name("sidebar"))
+    state_path("sidebar")
 }
 fn load_sidebar() -> u16 {
     sidebar_path()
@@ -1898,27 +1951,36 @@ fn save_sidebar(cols: u16) {
         std::fs::write(path, cols.to_string()).ok();
     }
 }
-fn seen_path() -> Option<PathBuf> {
+/// In seen.json: unread until opened, whatever the Mac says.
+const MARKED_UNREAD: i64 = -1;
+
+fn state_path(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("starmessages").join("seen.json"))
+    Some(base.join("starmessages").join(name))
 }
-fn load_seen() -> HashMap<String, i64> {
-    seen_path()
+fn load_state<T: serde::de::DeserializeOwned + Default>(name: &str) -> T {
+    state_path(name)
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
-fn save_seen(seen: &HashMap<String, i64>) {
-    if let Some(path) = seen_path() {
+fn save_state<T: serde::Serialize>(name: &str, value: &T) {
+    if let Some(path) = state_path(name) {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).ok();
         }
-        if let Ok(json) = serde_json::to_string(seen) {
+        if let Ok(json) = serde_json::to_string(value) {
             std::fs::write(path, json).ok();
         }
     }
+}
+fn load_seen() -> HashMap<String, i64> {
+    load_state("seen.json")
+}
+fn save_seen(seen: &HashMap<String, i64>) {
+    save_state("seen.json", seen);
 }
 
 /// A sending message as shown: its text, then its files.
@@ -1932,7 +1994,7 @@ fn echo(p: &Pending) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use starcore::terminal_graphics::protocol::ServerMessage;
 
@@ -1940,7 +2002,7 @@ mod tests {
         crate::mac::base64(s)
     }
 
-    fn demo() -> App {
+    pub fn demo() -> App {
         let mut app = App::new(None);
         app.settle();
         app.open_first();

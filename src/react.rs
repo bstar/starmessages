@@ -15,8 +15,6 @@ pub struct BubbleHit {
 #[derive(Clone, Debug)]
 pub struct Tapbar {
     pub guid: String,
-    /// Opened with a right-click: a menu shows under the bubble too.
-    pub menu: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +22,6 @@ pub enum Slot {
     React(React),
     /// The bar's "+": pick any emoji as the reaction.
     More,
-    Copy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,7 +182,7 @@ impl App {
                 let now = Instant::now();
                 match self.last_click.take() {
                     Some((at, g)) if g == guid && now.duration_since(at) < DOUBLE_CLICK => {
-                        self.open_tapbar(guid, false);
+                        self.open_tapbar(guid);
                         true
                     }
                     _ => {
@@ -200,7 +197,7 @@ impl App {
                 };
                 self.picker = None;
                 match self.bubble_at(x, y) {
-                    Some(guid) => self.open_tapbar(guid, true),
+                    Some(guid) => self.open_tapbar(guid),
                     None => {
                         self.tapbar = None;
                         self.touch();
@@ -281,10 +278,10 @@ impl App {
         false
     }
 
-    pub fn open_tapbar(&mut self, guid: String, menu: bool) {
+    pub fn open_tapbar(&mut self, guid: String) {
         self.last_click = None;
         self.picker = None;
-        self.tapbar = Some(Tapbar { guid, menu });
+        self.tapbar = Some(Tapbar { guid });
         self.touch();
     }
 
@@ -305,14 +302,6 @@ impl App {
         match slot {
             Slot::React(r) => self.react(bar.guid, r),
             Slot::More => self.picker = Some(Picker::new(Target::React(bar.guid))),
-            Slot::Copy => {
-                // The selected part of this bubble, or all of it.
-                let selected = self.selection.as_ref().filter(|s| s.guid == bar.guid).and_then(|_| self.selected_text());
-                if let Some(text) = selected.or_else(|| self.message(&bar.guid).map(|m| m.text().to_string())) {
-                    self.outbox.push(text);
-                    self.status = "Copied".into();
-                }
-            }
         }
         self.touch();
     }
@@ -430,7 +419,7 @@ mod flow {
         app.bubbles = vec![BubbleHit { guid: m.guid.clone(), rect: [20.0, 100.0, 200.0, 30.0] }];
         assert!(!click(&mut app, MouseEventKind::Down(MouseButton::Left), 350, 110));
         assert!(click(&mut app, MouseEventKind::Down(MouseButton::Left), 351, 111));
-        assert!(app.tapbar.as_ref().is_some_and(|t| !t.menu && t.guid == m.guid));
+        assert!(app.tapbar.as_ref().is_some_and(|t| t.guid == m.guid));
 
         app.intercept(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
         assert!(app.tapbar.is_none());
@@ -440,15 +429,17 @@ mod flow {
         assert!(mine(&app), "the demo wrote the tapback row");
 
         // Right-click opens the bar and menu; the same tapback takes it back.
-        assert!(click(&mut app, MouseEventKind::Down(MouseButton::Right), 360, 115));
-        assert!(app.tapbar.as_ref().is_some_and(|t| t.menu));
+        assert!(app.menu_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: 360, row: 115, modifiers: KeyModifiers::NONE }));
+        assert!(app.tapbar.as_ref().is_some_and(|t| t.guid == m.guid));
+        assert!(app.menu.as_ref().is_some_and(|m| m.entries.iter().any(|e| e.label == "Copy")));
+        app.menu = None;
         app.intercept(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
         assert_eq!(app.my_reaction(&m.guid), None);
         wait(&mut app, |a| !mine(a) && a.my_reacts.is_empty());
         assert!(!mine(&app));
 
         // "+" then a picked emoji reacts with it.
-        app.open_tapbar(m.guid.clone(), false);
+        app.open_tapbar(m.guid.clone());
         app.intercept(KeyEvent::new(KeyCode::Char('+'), KeyModifiers::NONE));
         assert!(app.picker.as_ref().is_some_and(|p| p.target == Target::React(m.guid.clone())));
         for c in "tada".chars() {

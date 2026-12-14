@@ -90,7 +90,7 @@ pub struct Full {
 
 /// Attachment work: previews queue on one thread, the viewer's large
 /// pictures and video playback on another so neither waits on the other.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Media {
     Preview { id: i64, video: bool },
     Full { id: i64, video: bool },
@@ -100,6 +100,10 @@ pub enum Media {
     Video { id: i64 },
     /// Contact photos from the address book.
     Photos,
+    /// Put a picture on this desktop's clipboard (Wayland).
+    CopyImage { id: i64 },
+    /// Copy the original file into ~/Downloads under its name.
+    Save { id: i64, name: String },
 }
 
 pub struct Channels {
@@ -183,6 +187,14 @@ fn media_loop(host: Option<String>, rx: Receiver<Media>, tx: Sender<Update>) {
                     _ => Err("the demo has no videos to play".into()),
                 },
             ),
+            Media::CopyImage { id } => Update::Note(match copy_image(remote.as_ref(), dir.as_ref(), id) {
+                Ok(()) => "Image copied".into(),
+                Err(e) => format!("Could not copy it: {e}"),
+            }),
+            Media::Save { id, name } => Update::Note(match save(remote.as_ref(), id, &name) {
+                Ok(path) => format!("Saved to {}", path.display()),
+                Err(e) => format!("Could not save it: {e}"),
+            }),
             Media::Play { id, video } => Update::Note(match play(remote.as_ref(), dir.as_ref(), id, video, &tx) {
                 Ok(()) => String::new(),
                 Err(e) => format!("Could not open it: {e}"),
@@ -255,6 +267,65 @@ fn play(remote: Option<&Remote>, dir: Option<&PathBuf>, id: i64, video: bool, tx
     // Reap it in the background so it never lingers as a zombie.
     std::thread::spawn(move || child.wait().ok());
     Ok(())
+}
+/// The large JPEG, handed to wl-copy, which stays behind to serve it.
+fn copy_image(remote: Option<&Remote>, dir: Option<&PathBuf>, id: i64) -> Result<(), String> {
+    use std::io::Write;
+    let bytes = match (remote, dir) {
+        (Some(remote), Some(dir)) => {
+            let path = dir.join(format!("{id}-{FULL_MAX}.jpg"));
+            if !path.exists() {
+                fetch(remote, Some(dir), id, FULL_MAX, false)?;
+            }
+            std::fs::read(&path).map_err(|e| e.to_string())?
+        }
+        _ => {
+            let mut out = std::io::Cursor::new(vec![]);
+            starcore::image::DynamicImage::ImageRgba8(crate::demo::photo(id))
+                .to_rgb8()
+                .write_to(&mut out, starcore::image::ImageFormat::Jpeg)
+                .map_err(|e| e.to_string())?;
+            out.into_inner()
+        }
+    };
+    let mut child = std::process::Command::new("wl-copy")
+        .args(["--type", "image/jpeg"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("wl-copy: {e}"))?;
+    child.stdin.take().ok_or("wl-copy has no input")?.write_all(&bytes).map_err(|e| e.to_string())?;
+    let status = child.wait().map_err(|e| e.to_string())?;
+    status.success().then_some(()).ok_or_else(|| "wl-copy failed".into())
+}
+/// The original, written to ~/Downloads without replacing anything there.
+fn save(remote: Option<&Remote>, id: i64, name: &str) -> Result<PathBuf, String> {
+    let remote = remote.ok_or("the demo has no files to save")?;
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("no home folder")?;
+    let dir = std::env::var_os("XDG_DOWNLOAD_DIR").map(PathBuf::from).unwrap_or_else(|| home.join("Downloads"));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let bytes = remote.raw(id).map_err(|e| format!("{e:#}"))?;
+    let path = free_name(&dir, name);
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+/// `name` in `dir`, or `stem 2.ext`, `stem 3.ext`… when it is taken. Only
+/// the last part of `name` counts, so it cannot point elsewhere.
+fn free_name(dir: &std::path::Path, name: &str) -> PathBuf {
+    let base = std::path::Path::new(name).file_name().and_then(|n| n.to_str()).filter(|n| !n.starts_with('.'));
+    let base = base.unwrap_or("attachment");
+    let (stem, ext) = match base.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (base, String::new()),
+    };
+    let mut path = dir.join(base);
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem} {n}{ext}"));
+        n += 1;
+    }
+    path
 }
 /// A video's original file, copied once into the cache.
 fn video_file(remote: &Remote, dir: &std::path::Path, id: i64, tx: &Sender<Update>) -> Result<PathBuf, String> {

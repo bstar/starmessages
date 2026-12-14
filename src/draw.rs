@@ -982,6 +982,8 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
             p.text(tx, y + 28.0 + i as f32 * 16.0, pw + 4.0, 16.0, &t, ink(pal().dim), 12.0, false);
         }
     }
+    let (w, h) = (p.w(), p.h());
+    draw_menu(&mut p, app, crate::menu::Pane::Chats, w, h);
     with_grip(p)
 }
 
@@ -1240,7 +1242,44 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     if app.files.is_some() {
         draw_files(&mut p, app, w, h);
     }
+    draw_menu(&mut p, app, crate::menu::Pane::Thread, w, h);
     p.finish()
+}
+
+/// The right-click menu over this pane, if it opened here: beside the
+/// pointer, turned back from the pane's edges.
+fn draw_menu(p: &mut Paint, app: &mut App, pane: crate::menu::Pane, w: f32, h: f32) {
+    use crate::menu::{GAP, PAD, ROW, WIDTH};
+    let Some(menu) = app.menu.as_mut().filter(|m| m.pane == pane) else {
+        return;
+    };
+    let mw = WIDTH.min(w - 8.0);
+    let mh = menu.height();
+    let (ax, ay) = menu.at;
+    let mx = if ax + 2.0 + mw <= w - 4.0 { ax + 2.0 } else { (ax - mw - 2.0).max(4.0) };
+    let my = if ay + 2.0 + mh <= h - 4.0 { ay + 2.0 } else { (ay - mh - 2.0).max(4.0) };
+    menu.rect = [mx, my, mw, mh];
+    menu.rows.clear();
+    p.cursor(mx, my, mw, mh, Cursor::Default);
+    p.fill(mx - 1.0, my - 1.0, mw + 2.0, mh + 2.0, pal().bg, 10.0);
+    p.fill(mx, my, mw, mh, pal().popover, 9.0);
+    p.border(mx, my, mw, mh, pal().line, 9.0);
+    let mut y = my + PAD;
+    for (i, e) in menu.entries.iter().enumerate() {
+        if e.act.is_none() {
+            p.fill(mx + 10.0, y + GAP / 2.0 - 0.5, mw - 20.0, 1.0, pal().line, 0.0);
+            y += GAP;
+            continue;
+        }
+        let hover = menu.hover == Some(i);
+        if hover {
+            p.fill(mx + PAD, y, mw - 2.0 * PAD, ROW, pal().accent, 5.0);
+        }
+        p.text(mx + 14.0, y + 4.0, mw - 28.0, 18.0, e.label, if hover { pal().on_accent } else { pal().ink }, 13.0, false);
+        p.cursor(mx, y, mw, ROW, Cursor::Pointer);
+        menu.rows.push((i, [mx, y, mw, ROW]));
+        y += ROW;
+    }
 }
 
 /// Add files: a sheet over the thread listing a folder STAR/FOLD read.
@@ -1362,8 +1401,7 @@ fn reaction_pill(p: &mut Paint, budget: &mut SkinBudget, reactions: &[(String, b
     }
 }
 
-/// The tapback bar over (or, near the top, under) a bubble, and the menu a
-/// right-click adds.
+/// The tapback bar over (or, near the top, under) a bubble.
 fn draw_tapbar(p: &mut Paint, app: &mut App, (bx, top, bw, bh, mine): (f32, f32, f32, f32, bool), w: f32, h: f32) {
     let Some(bar) = app.tapbar.clone() else {
         return;
@@ -1387,7 +1425,6 @@ fn draw_tapbar(p: &mut Paint, app: &mut App, (bx, top, bw, bh, mine): (f32, f32,
         let (label, size) = match &slot {
             crate::react::Slot::React(r) => (r.shown().to_string(), 17.0),
             crate::react::Slot::More => ("+".to_string(), 17.0),
-            crate::react::Slot::Copy => (String::new(), 0.0),
         };
         p.centered(sx, ty + 10.0, cell, 24.0, &label, if chosen { pal().high } else { pal().ink }, size, false);
         p.cursor(sx, ty, cell, th, Cursor::Pointer);
@@ -1399,22 +1436,6 @@ fn draw_tapbar(p: &mut Paint, app: &mut App, (bx, top, bw, bh, mine): (f32, f32,
         p.fill(sx + 2.0, ty + 6.0, cell - 4.0, cell - 4.0, pal().bg, (cell - 4.0) / 2.0);
         p.circle(sx + 2.0, ty + 6.0, cell - 4.0, pal().accent);
         p.centered(sx, ty + 10.0, cell, 24.0, e, pal().high, 17.0, false);
-    }
-    if bar.menu {
-        let items = [(crate::react::Slot::Copy, "Copy")];
-        let (mw, row) = (170.0, 30.0);
-        let mh = items.len() as f32 * row + 8.0;
-        let mx = if mine { bx + bw - mw } else { bx }.clamp(8.0, (w - mw - 8.0).max(8.0));
-        let below = top + bh + 8.0;
-        let my = if ty > top { ty + th + 8.0 } else if below + mh <= h - 4.0 { below } else { (top - mh - 8.0).max(58.0) };
-        p.fill(mx, my, mw, mh, pal().raised, 10.0);
-        p.border(mx, my, mw, mh, pal().line, 10.0);
-        for (i, (slot, label)) in items.into_iter().enumerate() {
-            let ry = my + 4.0 + i as f32 * row;
-            p.text(mx + 14.0, ry + 6.0, mw - 28.0, 18.0, label, pal().ink, 13.0, false);
-            p.cursor(mx, ry, mw, row, Cursor::Pointer);
-            app.tap_slots.push((slot, [mx, ry, mw, row]));
-        }
     }
 }
 

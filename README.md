@@ -19,6 +19,12 @@ runs in terminal cells and hands videos to mpv.
 - Tapbacks and emoji reactions with the same mouse controls as Messages
   (needs Accessibility on the Mac, see below).
 - Select text in a bubble to copy it, and click links to open them.
+- Right-click menus as in Messages: on a message (Copy, Reply, and Open or
+  Copy Link over a link), on a photo or file (Open, Copy Image, Save to
+  Downloads), on a conversation (Pin, Mark as Read or Unread) and in the
+  message field (Paste, Emoji). Messages cannot be told to pin or mark read
+  from outside, so those stay in this app, in `~/.local/state/starmessages`;
+  pins made on the Mac show as well.
 - Light, dark and Kanagawa looks: alt+t switches between them and the choice
   is remembered. `--theme light|dark|kanagawa` picks one for a single run.
 
