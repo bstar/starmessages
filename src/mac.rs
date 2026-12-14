@@ -300,6 +300,15 @@ printf '%s
             .collect())
     }
 
+    /// The conversations pinned in Messages, as its settings name them (a
+    /// handle, or a group's chat identifier), in order.
+    pub fn pins(&self) -> Result<Vec<String>> {
+        let out = self.sh(
+            "defaults export com.apple.messages.pinning - 2>/dev/null | plutil -extract pD.pP json -o - - 2>/dev/null\nexit 0\n",
+        )?;
+        Ok(parse_pins(&out))
+    }
+
     pub fn chats(&self) -> Result<Vec<ChatRow>> {
         let rows = self.query(
             "SELECT c.ROWID AS id, c.guid, c.chat_identifier AS ident, coalesce(c.display_name,'') AS name,
@@ -691,8 +700,23 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The JSON list `plutil -extract pD.pP json` prints; nothing when Messages
+/// has no pins (or keeps them in a form this does not know).
+fn parse_pins(json: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<serde_json::Value>>(json.trim())
+        .map(|v| v.into_iter().filter_map(|p| p.as_str().map(str::to_owned)).filter(|p| !p.is_empty()).collect())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pins_come_from_the_settings_list() {
+        assert_eq!(super::parse_pins("[\"+17625550100\",\"chat123\"]"), ["+17625550100", "chat123"]);
+        assert!(super::parse_pins("").is_empty());
+        assert!(super::parse_pins("Could not extract").is_empty());
+    }
+
     #[test]
     fn base64_matches_reference() {
         assert_eq!(super::base64(b""), "");

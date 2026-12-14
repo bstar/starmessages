@@ -197,6 +197,7 @@ pub fn run(rx: Receiver<Request>, tx: Sender<Update>) {
             tx.send(Update::Access(crate::mac::Access::Allowed)).ok();
         }
         if index == 5 {
+            tx.send(Update::Pins(vec!["+15550170002".into(), JORDAN.into(), "chat12".into()])).ok();
             tx.send(Update::Chats(chats())).ok();
         }
         tx.send(Update::Step { index, done: true, detail: detail.to_string() }).ok();

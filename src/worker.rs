@@ -57,6 +57,8 @@ pub enum Update {
     /// Contact photos, each with the handles of its card.
     Photos(Vec<(Vec<String>, Arc<starcore::image::RgbaImage>)>),
     Chats(Vec<ChatRow>),
+    /// The conversations pinned in Messages (see `Mac::pins`).
+    Pins(Vec<String>),
     Thread(String, Vec<RawMessage>),
     Sent {
         local: u64,
@@ -401,6 +403,9 @@ fn run(remote: Remote, rx: Receiver<Request>, requests: Sender<Request>, tx: Sen
                 tx.send(Update::Failed(format!("{e:#}"))).ok();
                 return;
             }
+        }
+        if let Ok(pins) = remote.pins() {
+            tx.send(Update::Pins(pins)).ok();
         }
         match remote.chats() {
             Ok(rows) => {

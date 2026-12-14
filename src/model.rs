@@ -165,6 +165,30 @@ pub struct Convo {
     pub last_id: i64,
     pub preview: String,
     pub unread: u32,
+    /// The chat identifiers of every chat merged in (handles, or chat… for
+    /// groups), which is what Messages' pins name.
+    pub idents: Vec<String>,
+    /// Pinned in Messages on the Mac.
+    pub pinned: bool,
+}
+impl Convo {
+    /// Whether a pin from Messages' settings names this conversation.
+    pub fn named_by(&self, pin: &str) -> bool {
+        let bare = pin.rsplit(';').next().unwrap_or(pin);
+        self.send_guid == pin
+            || self.idents.iter().any(|i| i == pin || i == bare)
+            || (!self.group && self.key == format!("h:{}", handle_key(bare)))
+    }
+}
+
+/// Mark the pinned conversations and put them first, in the order Messages
+/// shows them; the rest stay newest first.
+pub fn order_pins(convos: &mut [Convo], pins: &[String]) {
+    let rank = |c: &Convo| pins.iter().position(|p| c.named_by(p)).unwrap_or(usize::MAX);
+    for c in convos.iter_mut() {
+        c.pinned = rank(c) != usize::MAX;
+    }
+    convos.sort_by(|a, b| rank(a).cmp(&rank(b)).then(b.date.cmp(&a.date)));
 }
 impl Convo {
     pub fn is_sms(&self) -> bool {
@@ -190,6 +214,7 @@ pub fn merge(rows: Vec<ChatRow>, contacts: &Contacts) -> Vec<Convo> {
             }
         });
         convo.chat_ids.push(row.id);
+        convo.idents.push(row.identifier.clone());
         convo.unread += row.unread;
         if row.date >= convo.date {
             convo.date = row.date;

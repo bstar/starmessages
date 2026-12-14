@@ -19,6 +19,8 @@ pub enum Glyph {
     Plus,
     Smiley,
     Heart,
+    /// A filled circle: the renderer rounds large corners into a squircle.
+    Disc,
 }
 
 impl Glyph {
@@ -154,6 +156,7 @@ fn distance(glyph: Glyph, p: P) -> f32 {
         Glyph::Smiley => (ring(p, (12.0, 12.0), 9.0).min(arc(p, (12.0, 10.44), 4.06, 30.0, 150.0)) - 0.9)
             .min(disc(p, (9.0, 10.0), 1.3))
             .min(disc(p, (15.0, 10.0), 1.3)),
+        Glyph::Disc => disc(p, (12.0, 12.0), 12.0),
         Glyph::Heart => disc(p, (7.6, 9.6), 4.8)
             .min(disc(p, (16.4, 9.6), 4.8))
             .min(convex(p, &[(3.2, 11.6), (20.8, 11.6), (12.0, 21.0)])),
@@ -176,10 +179,10 @@ mod tests {
 
     #[test]
     fn icons_have_ink_and_space() {
-        for g in [Glyph::Search, Glyph::Compose, Glyph::Plus, Glyph::Smiley, Glyph::Heart] {
+        for g in [Glyph::Search, Glyph::Compose, Glyph::Plus, Glyph::Smiley, Glyph::Heart, Glyph::Disc] {
             let img = render(g, 40, 40);
             let ink = img.pixels().filter(|p| p.0[3] > 128).count();
-            assert!(ink > 40 && ink < 1000, "{g:?}: {ink}");
+            assert!(ink > 40 && ink < 1300, "{g:?}: {ink}");
         }
     }
 }

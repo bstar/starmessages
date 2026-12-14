@@ -198,6 +198,8 @@ pub struct App {
     pub selected: Option<String>,
     pub list_top: usize,
     pub list_rows: usize,
+    /// The conversations pinned in Messages, as its settings name them.
+    pub pins: Vec<String>,
     pub thread_key: Option<String>,
     pub thread: Vec<Message>,
     pub thread_loading: bool,
@@ -321,6 +323,7 @@ impl App {
             selected: None,
             list_top: 0,
             list_rows: 12,
+            pins: vec![],
             thread_key: None,
             thread: vec![],
             thread_loading: false,
@@ -362,7 +365,7 @@ impl App {
         }
     }
     pub fn open_first(&mut self) {
-        if let Some(c) = self.convos.first().cloned() {
+        if let Some(c) = self.convos.iter().max_by_key(|c| c.date).cloned() {
             self.open(&c.key);
         }
         let deadline = Instant::now() + std::time::Duration::from_secs(2);
@@ -789,9 +792,19 @@ impl App {
             .iter()
             .position(|&i| &self.convos[i].key == key)
     }
+    /// How many of `visible` show as large photos above the list: the
+    /// pins, in graphics and while not searching. `list_top` counts from
+    /// the first row after them.
+    pub fn pins_shown(&self) -> usize {
+        if !self.graphical || !self.query.trim().is_empty() {
+            return 0;
+        }
+        self.visible.iter().take(crate::draw::MAX_PINS).take_while(|&&i| self.convos[i].pinned).count()
+    }
     fn keep_selection_visible(&mut self) {
         let rows = self.list_rows.max(1);
-        if let Some(i) = self.selected_index() {
+        let start = self.pins_shown();
+        if let Some(i) = self.selected_index().and_then(|i| i.checked_sub(start)) {
             if i < self.list_top {
                 self.list_top = i;
             } else if i >= self.list_top + rows {
@@ -800,7 +813,7 @@ impl App {
         }
         self.list_top = self
             .list_top
-            .min(self.visible.len().saturating_sub(rows));
+            .min((self.visible.len() - start).saturating_sub(rows));
     }
     fn move_selection(&mut self, delta: isize) {
         if self.visible.is_empty() {
@@ -959,6 +972,7 @@ impl App {
             }
             Update::Chats(rows) => {
                 self.convos = model::merge(rows, &self.contacts);
+                model::order_pins(&mut self.convos, &self.pins);
                 if let Some(key) = self.awaiting_new.clone() {
                     if self.convo(&key).is_some() {
                         self.awaiting_new = None;
@@ -969,7 +983,8 @@ impl App {
                     }
                 }
                 if self.selected.is_none() && !self.new_mode {
-                    if let Some(first) = self.convos.first().map(|c| c.key.clone()) {
+                    // The newest, as Messages opens, not the first pin.
+                    if let Some(first) = self.convos.iter().max_by_key(|c| c.date).map(|c| c.key.clone()) {
                         self.open(&first);
                     }
                 }
@@ -977,6 +992,13 @@ impl App {
                     self.mark_seen(&c);
                 }
                 self.refilter();
+            }
+            Update::Pins(pins) => {
+                if pins != self.pins {
+                    self.pins = pins;
+                    model::order_pins(&mut self.convos, &self.pins);
+                    self.refilter();
+                }
             }
             Update::Thread(key, rows) => {
                 if self.thread_key.as_deref() == Some(key.as_str()) {
@@ -1161,8 +1183,9 @@ impl App {
         } else {
             f32::from(self.sidebar_px[0])
         };
+        let pins = self.pins_shown();
         let (search, top, row) = if self.graphical {
-            (crate::draw::SEARCH_BOTTOM, crate::draw::LIST_TOP, crate::draw::ROW_H)
+            (crate::draw::SEARCH_BOTTOM, crate::draw::list_top(pins), crate::draw::ROW_H)
         } else {
             (2.0, 3.0, 2.0)
         };
@@ -1181,8 +1204,16 @@ impl App {
             }
             return;
         }
+        if pins > 0 && py < top {
+            if let Some(n) = crate::draw::pin_at(px, py, width, pins) {
+                let key = self.convos[self.visible[n]].key.clone();
+                self.open(&key);
+                self.focus("chats");
+            }
+            return;
+        }
         if py >= top {
-            let index = self.list_top + ((py - top) / row) as usize;
+            let index = pins + self.list_top + ((py - top) / row) as usize;
             if let Some(&i) = self.visible.get(index) {
                 let key = self.convos[i].key.clone();
                 self.open(&key);
@@ -1440,7 +1471,7 @@ impl App {
             }
             Event::CustomScroll { id, lines, .. } => match id.0.as_str() {
                 "chats" => {
-                    let max = self.visible.len().saturating_sub(self.list_rows);
+                    let max = (self.visible.len() - self.pins_shown()).saturating_sub(self.list_rows);
                     self.list_top =
                         (self.list_top as i64 + i64::from(lines)).clamp(0, max as i64) as usize;
                     self.touch();

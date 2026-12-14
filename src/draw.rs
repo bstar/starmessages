@@ -209,6 +209,30 @@ pub fn tone(i: usize) -> &'static str {
 
 // Graphical metrics, in logical pixels.
 pub const LIST_TOP: f32 = 56.0;
+/// Pinned conversations: up to nine large photos, three to a row, above
+/// the list (Messages' limit).
+pub const MAX_PINS: usize = 9;
+const PIN_H: f32 = 90.0;
+const PIN_AV: f32 = 58.0;
+
+/// Where the list's rows start below `pins` pinned conversations.
+pub fn list_top(pins: usize) -> f32 {
+    if pins == 0 { LIST_TOP } else { LIST_TOP + pins.div_ceil(3) as f32 * PIN_H + 6.0 }
+}
+
+/// The pinned cell n: x, y, width, height.
+fn pin_cell(n: usize, w: f32) -> [f32; 4] {
+    let cw = (w - 24.0 - 8.0) / 3.0;
+    [12.0 + (n % 3) as f32 * (cw + 4.0), LIST_TOP + (n / 3) as f32 * PIN_H, cw, PIN_H - 4.0]
+}
+
+/// Which pinned conversation a point in the list falls on.
+pub fn pin_at(x: f32, y: f32, w: f32, pins: usize) -> Option<usize> {
+    (0..pins).find(|&n| {
+        let [cx, cy, cw, ch] = pin_cell(n, w);
+        x >= cx && x < cx + cw && y >= cy && y < cy + ch
+    })
+}
 pub const ROW_H: f32 = 64.0;
 /// The search field's height and the compose button's width, at the top of
 /// the list.
@@ -655,19 +679,19 @@ impl Paint {
     /// A curved shape from `glyph`, tinted `color`, in the logical box given.
     /// Left out when any of it would fall off the surface or above `clip_top`.
     #[allow(clippy::too_many_arguments)]
-    fn glyph(&mut self, budget: &mut SkinBudget, g: Glyph, x: f32, y: f32, w: f32, h: f32, color: &str, clip_top: f32) {
+    fn glyph(&mut self, budget: &mut SkinBudget, g: Glyph, x: f32, y: f32, w: f32, h: f32, color: &str, clip_top: f32) -> bool {
         let k = self.k;
         let (x0, y0) = ((x * k).round(), (y * k).round());
         let (x1, y1) = (((x + w) * k).round(), ((y + h) * k).round());
         if x0 < 0.0 || y0 < (clip_top * k).floor() || x1 > f32::from(self.s.width) || y1 > f32::from(self.s.height) || x1 - x0 < 2.0 || y1 - y0 < 2.0 || !self.room() {
-            return;
+            return false;
         }
         let (pw, ph) = ((x1 - x0) as u16, (y1 - y0) as u16);
         let Some(skin) = crate::glyph::skin(g, pw, ph) else {
-            return;
+            return false;
         };
         if !budget.admit(skin) {
-            return;
+            return false;
         }
         self.s.assets.insert(skin.asset.clone(), Some(skin.png.clone()));
         self.s.nodes.push(Primitive::Sprite {
@@ -677,6 +701,15 @@ impl Paint {
             insets: None,
             tint: Some(color.into()),
         });
+        true
+    }
+    /// A round avatar: a true circle where it fits whole, else the
+    /// renderer's rounded square.
+    #[allow(clippy::too_many_arguments)]
+    fn disc(&mut self, budget: &mut SkinBudget, x: f32, y: f32, d: f32, color: &str, clip_top: f32) {
+        if !self.glyph(budget, Glyph::Disc, x, y, d, d, color, clip_top) {
+            self.circle(x, y, d, color);
+        }
     }
     fn circle(&mut self, x: f32, y: f32, d: f32, color: &str) {
         self.fill(x, y, d, d, color, d / 2.0);
@@ -858,7 +891,9 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     p.glyph(&mut app.budget, Glyph::Compose, w - COMPOSE_W + 14.5, sy + 5.5, 19.0, 19.0, pal().dim, 0.0);
 
     // Conversations.
-    let rows = (((h - LIST_TOP) / ROW_H).floor().max(1.0)) as usize;
+    let pins = app.pins_shown();
+    let list_y = list_top(pins);
+    let rows = (((h - list_y) / ROW_H).floor().max(1.0)) as usize;
     app.list_rows = rows;
     if !app.connected && app.convos.is_empty() {
         for i in 0..rows.min(12) {
@@ -876,12 +911,37 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         return with_grip(p);
     }
     let selected = app.selected_index();
-    let top = app.list_top.min(app.visible.len().saturating_sub(1));
-    let shown: Vec<(usize, usize)> = app.visible.iter().copied().enumerate().skip(top).take(rows + 1).collect();
     let focused = app.focused == "chats";
+    // Pinned: a photo and first name each, three to a row.
+    for n in 0..pins {
+        let c: &Convo = &app.convos[app.visible[n]].clone();
+        let [cx, cy, cw, ch] = pin_cell(n, w);
+        p.cursor(cx, cy, cw, ch, Cursor::Pointer);
+        let sel = Some(n) == selected;
+        let solid = sel && pal().selected == pal().accent;
+        if sel {
+            p.fill(cx, cy, cw, ch, pal().selected, 10.0);
+        }
+        let (ax, ay) = (cx + (cw - PIN_AV) / 2.0, cy + 6.0);
+        let photo = (!c.group).then(|| c.members.first().cloned()).flatten();
+        if !photo.is_some_and(|hd| face(&mut p, app, &hd, ax, ay, PIN_AV, 0.0)) {
+            p.disc(&mut app.budget, ax, ay, PIN_AV, tone(c.tone), 0.0);
+            p.centered(ax, ay + 16.0, PIN_AV, 28.0, &c.initials, pal().on_accent, 21.0, true);
+        }
+        if app.unread(c) > 0 && !sel {
+            p.circle(ax - 4.0, ay, 18.0, pal().sidebar);
+            p.circle(ax - 2.0, ay + 2.0, 14.0, pal().accent);
+        }
+        let name = if c.group { c.title.clone() } else { c.title.split_whitespace().next().unwrap_or(&c.title).to_string() };
+        let name = p.fit(&name, cw - 8.0, 11.0);
+        let ink = if solid { pal().sel_ink } else { pal().dim };
+        p.centered(cx, ay + PIN_AV + 5.0, cw, 15.0, &name, ink, 11.0, false);
+    }
+    let top = pins + app.list_top;
+    let shown: Vec<(usize, usize)> = app.visible.iter().copied().enumerate().skip(top).take(rows + 1).collect();
     for (row, ci) in shown {
         let c: &Convo = &app.convos[ci].clone();
-        let y = LIST_TOP + (row - top) as f32 * ROW_H;
+        let y = list_y + (row - top) as f32 * ROW_H;
         let (rx, rw) = (8.0, w - 17.0);
         p.cursor(rx, y, rw, ROW_H - 1.0, Cursor::Pointer);
         // On a selection in the accent colour (Messages' blue row) all the
@@ -904,7 +964,7 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         let ay = y + (ROW_H - 1.0 - ad) / 2.0;
         let photo = (!c.group).then(|| c.members.first().cloned()).flatten();
         if !photo.is_some_and(|h| face(&mut p, app, &h, ax, ay, ad, 0.0)) {
-            p.circle(ax, ay, ad, tone(c.tone));
+            p.disc(&mut app.budget, ax, ay, ad, tone(c.tone), 0.0);
             p.centered(ax, ay + 11.0, ad, 20.0, &c.initials, pal().on_accent, 15.0, true);
         }
         let tx = ax + ad + 10.0;
@@ -1096,7 +1156,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     }
                     if let Some((initials, t, handle)) = avatar {
                         if !face(&mut p, app, handle, pad, top + pl.h - 22.0, 22.0, area_top) {
-                            p.circle(pad, top + pl.h - 22.0, 22.0, tone(*t));
+                            p.disc(&mut app.budget, pad, top + pl.h - 22.0, 22.0, tone(*t), area_top);
                             p.centered(pad, top + pl.h - 19.0, 22.0, 16.0, initials, pal().on_accent, 9.0, true);
                         }
                     }
