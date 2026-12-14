@@ -1,4 +1,4 @@
-//! Both presentations of the approved Kanagawa design. Graphics draw with
+//! Both presentations of the design, in its three looks. Graphics draw with
 //! CORE surface primitives in logical pixels scaled to the slot; cells draw
 //! the same structure into the slot's buffer.
 use starcore::terminal_graphics::text::ui_sans_width;
@@ -15,28 +15,194 @@ use starcore::ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-// Kanagawa.
-pub const BG: &str = "#1f1f28";
-const SIDEBAR: &str = "#1a1a22";
-const SURFACE: &str = "#2a2a37";
-const SELECTED: &str = "#223249";
-const LINE: &str = "#363646";
-const INK: &str = "#dcd7ba";
-const HIGH: &str = "#ece6c8";
-const MUTED: &str = "#a6a391";
-const DIM: &str = "#8f8d80";
-const ACCENT: &str = "#7e9cd8";
-const GREEN: &str = "#98bb6c";
-const PINK: &str = "#d27e99";
-const YELLOW: &str = "#e6c384";
-const RED: &str = "#e46876";
-const DARK: &str = "#16161d";
-const TONES: [&str; 12] = [
-    "#d27e99", "#7e9cd8", "#98bb6c", "#e6c384", "#957fb8", "#7aa89f", "#ffa066", "#938aa9",
-    "#7fb4ca", "#e46876", "#c0a36e", "#a3d4d5",
-];
+/// The three looks: Messages' light and dark, and the original Kanagawa.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    #[default]
+    Light,
+    Dark,
+    Kanagawa,
+}
+
+impl Look {
+    pub const ALL: [Look; 3] = [Look::Light, Look::Dark, Look::Kanagawa];
+    pub fn name(self) -> &'static str {
+        match self {
+            Look::Light => "light",
+            Look::Dark => "dark",
+            Look::Kanagawa => "kanagawa",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Look::Light => "Light",
+            Look::Dark => "Dark",
+            Look::Kanagawa => "Kanagawa",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Look> {
+        Look::ALL.into_iter().find(|l| l.name() == s.trim())
+    }
+    pub fn next(self) -> Look {
+        Look::ALL[(Look::ALL.iter().position(|l| *l == self).unwrap_or(0) + 1) % Look::ALL.len()]
+    }
+    pub fn palette(self) -> &'static Palette {
+        match self {
+            Look::Light => &LIGHT,
+            Look::Dark => &DARK_LOOK,
+            Look::Kanagawa => &KANAGAWA,
+        }
+    }
+}
+
+/// Colours by role.
+pub struct Palette {
+    /// The thread and composer panes.
+    pub bg: &'static str,
+    /// The conversation list pane.
+    pub sidebar: &'static str,
+    /// Incoming bubbles, cards and the frame between the panes.
+    pub surface: &'static str,
+    /// The selected conversation, and the ink on it.
+    pub selected: &'static str,
+    pub sel_ink: &'static str,
+    pub line: &'static str,
+    pub ink: &'static str,
+    pub high: &'static str,
+    pub muted: &'static str,
+    pub dim: &'static str,
+    /// iMessage blue (my bubbles, badges) and SMS green.
+    pub accent: &'static str,
+    pub green: &'static str,
+    pub pink: &'static str,
+    pub yellow: &'static str,
+    pub red: &'static str,
+    /// Ink on accent and green fills.
+    pub on_accent: &'static str,
+    /// A focused field, the tapback bar and menus; the emoji picker.
+    pub raised: &'static str,
+    pub popover: &'static str,
+    /// The composer's field, at rest and focused.
+    pub field: &'static str,
+    pub field_focus: &'static str,
+    /// The round badge over a video, and its play mark.
+    pub scrim: &'static str,
+    pub scrim_ink: &'static str,
+    pub grip: &'static str,
+    /// Placeholder rows while the list loads.
+    pub skeleton: &'static str,
+    /// Avatar colours and group sender names.
+    pub tones: [&'static str; 12],
+    /// Dark text on a coloured bubble reads thin in the regular face; light
+    /// text does not.
+    pub bold_mine: bool,
+}
+
+const GRAYS: [&str; 12] = ["#8e929b"; 12];
+const LIGHT: Palette = Palette {
+    bg: "#ffffff",
+    sidebar: "#f2f2f5",
+    surface: "#e9e9eb",
+    selected: "#0870eb",
+    sel_ink: "#ffffff",
+    line: "#d1d1d6",
+    ink: "#1c1c1e",
+    high: "#000000",
+    muted: "#5e5e63",
+    dim: "#6e6e73",
+    accent: "#0870eb",
+    green: "#1a8737",
+    pink: "#c2185b",
+    yellow: "#9a5b00",
+    red: "#d70015",
+    on_accent: "#ffffff",
+    raised: "#ffffff",
+    popover: "#ffffff",
+    field: "#ffffff",
+    field_focus: "#ffffff",
+    scrim: "#1c1c1e",
+    scrim_ink: "#ffffff",
+    grip: "#b8b8bf",
+    skeleton: "#ececf0",
+    tones: ["#7c808a"; 12],
+    bold_mine: false,
+};
+const DARK_LOOK: Palette = Palette {
+    bg: "#1e1e1e",
+    sidebar: "#262628",
+    surface: "#3a3a3c",
+    selected: "#0870eb",
+    sel_ink: "#ffffff",
+    line: "#48484a",
+    ink: "#f2f2f7",
+    high: "#ffffff",
+    muted: "#a1a1a6",
+    dim: "#8e8e93",
+    accent: "#0870eb",
+    green: "#1a8737",
+    pink: "#ff6482",
+    yellow: "#ffd60a",
+    red: "#ff6961",
+    on_accent: "#ffffff",
+    raised: "#2c2c2e",
+    popover: "#2c2c2e",
+    field: "#1e1e1e",
+    field_focus: "#2c2c2e",
+    scrim: "#1c1c1e",
+    scrim_ink: "#ffffff",
+    grip: "#5a5a5e",
+    skeleton: "#2c2c2e",
+    tones: GRAYS,
+    bold_mine: false,
+};
+const KANAGAWA: Palette = Palette {
+    bg: "#1f1f28",
+    sidebar: "#1a1a22",
+    surface: "#2a2a37",
+    selected: "#223249",
+    sel_ink: "#dcd7ba",
+    line: "#363646",
+    ink: "#dcd7ba",
+    high: "#ece6c8",
+    muted: "#a6a391",
+    dim: "#8f8d80",
+    accent: "#7e9cd8",
+    green: "#98bb6c",
+    pink: "#d27e99",
+    yellow: "#e6c384",
+    red: "#e46876",
+    on_accent: "#16161d",
+    raised: "#2d2d3b",
+    popover: "#26262f",
+    field: "#2a2a37",
+    field_focus: "#2d2d3b",
+    scrim: "#16161d",
+    scrim_ink: "#ece6c8",
+    grip: "#54546d",
+    skeleton: "#23232e",
+    tones: [
+        "#d27e99", "#7e9cd8", "#98bb6c", "#e6c384", "#957fb8", "#7aa89f", "#ffa066", "#938aa9",
+        "#7fb4ca", "#e46876", "#c0a36e", "#a3d4d5",
+    ],
+    bold_mine: true,
+};
+
+static LOOK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Draw in `look` from now on.
+pub fn set_look(look: Look) {
+    let i = Look::ALL.iter().position(|l| *l == look).unwrap_or(0);
+    LOOK.store(i as u8, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn look() -> Look {
+    Look::ALL[usize::from(LOOK.load(std::sync::atomic::Ordering::Relaxed)) % Look::ALL.len()]
+}
+/// The palette being drawn.
+pub fn pal() -> &'static Palette {
+    look().palette()
+}
 pub fn tone(i: usize) -> &'static str {
-    TONES[i % TONES.len()]
+    let t = &pal().tones;
+    t[i % t.len()]
 }
 
 // Graphical metrics, in logical pixels.
@@ -49,10 +215,9 @@ pub const WINDOW_PADDING: u16 = 6;
 /// The panes' corners inside the frame, in logical pixels.
 const PANE_RADIUS: f32 = 10.0;
 const CHAR: f32 = 0.6;
-/// Message text weight. Dark text on a coloured bubble reads thin in the
-/// regular face; light text on a dark bubble does not.
+/// Message text weight: see `Palette::bold_mine`.
 fn bubble_bold(mine: bool) -> bool {
-    mine
+    mine && pal().bold_mine
 }
 
 // ---------------------------------------------------------------- time
@@ -277,20 +442,20 @@ fn blocks(app: &App) -> Vec<Block> {
             });
         }
         if m.edited {
-            out.push(Block::Note("Edited".into(), mine, DIM));
+            out.push(Block::Note("Edited".into(), mine, pal().dim));
         }
         if mine && m.is_sms() && mixed && last {
-            out.push(Block::Note("Sent as Text Message".into(), true, DIM));
+            out.push(Block::Note("Sent as Text Message".into(), true, pal().dim));
         }
         if m.failed {
-            out.push(Block::Note("Not delivered".into(), true, RED));
+            out.push(Block::Note("Not delivered".into(), true, pal().red));
         } else if m.pending && next.is_none() {
-            out.push(Block::Note("Sending…".into(), true, DIM));
+            out.push(Block::Note("Sending…".into(), true, pal().dim));
         } else if Some(i) == last_mine {
             if m.read_at > 0 && !group {
-                out.push(Block::Note(format!("Read {}", clock(m.read_at)), true, DIM));
+                out.push(Block::Note(format!("Read {}", clock(m.read_at)), true, pal().dim));
             } else if m.delivered && !m.is_sms() {
-                out.push(Block::Note("Delivered".into(), true, DIM));
+                out.push(Block::Note("Delivered".into(), true, pal().dim));
             }
         }
     }
@@ -625,51 +790,51 @@ impl Paint {
 pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     app.scale = (f32::from(size[0]) / (f32::from(app.sidebar_cols) * 8.0)).max(0.5);
     app.sidebar_px = size;
-    let mut p = Paint::new(size, app.scale, SURFACE);
+    let mut p = Paint::new(size, app.scale, pal().surface);
     let (w, h) = (p.w(), p.h());
-    p.pane(SIDEBAR, true, true);
+    p.pane(pal().sidebar, true, true);
     p.cursor(0.0, 0.0, w, h, Cursor::Default);
     p.cursor(w - 44.0, 0.0, 44.0, 38.0, Cursor::Pointer);
     p.cursor(10.0, 44.0, w - 20.0, 30.0, Cursor::Text);
     // Resize handle on the right edge.
-    let grip = if app.dragging { ACCENT } else { "#54546d" };
+    let grip = if app.dragging { pal().accent } else { pal().grip };
     p.fill(w - 5.0, h / 2.0 - 22.0, 3.0, 44.0, grip, 1.5);
 
     // Brand row.
-    p.mono(16.0, 12.0, 60.0, 18.0, "STAR", HIGH, 12.0, true);
-    p.mono(16.0 + 4.0 * 12.0 * CHAR, 12.0, 20.0, 18.0, "/", ACCENT, 12.0, true);
-    p.mono(16.0 + 5.0 * 12.0 * CHAR, 12.0, 90.0, 18.0, "MESSAGES", HIGH, 12.0, true);
+    p.mono(16.0, 12.0, 60.0, 18.0, "STAR", pal().high, 12.0, true);
+    p.mono(16.0 + 4.0 * 12.0 * CHAR, 12.0, 20.0, 18.0, "/", pal().accent, 12.0, true);
+    p.mono(16.0 + 5.0 * 12.0 * CHAR, 12.0, 90.0, 18.0, "MESSAGES", pal().high, 12.0, true);
     let unread = app.total_unread();
     if unread > 0 {
-        p.right(w - 150.0, 12.0, 104.0, 18.0, &format!("{unread} unread"), DIM, 11.0, false);
+        p.right(w - 150.0, 12.0, 104.0, 18.0, &format!("{unread} unread"), pal().dim, 11.0, false);
     }
-    p.circle(w - 40.0, 7.0, 28.0, ACCENT);
-    p.centered(w - 40.0, 10.0, 28.0, 22.0, "+", DARK, 16.0, true);
+    p.circle(w - 40.0, 7.0, 28.0, pal().accent);
+    p.centered(w - 40.0, 10.0, 28.0, 22.0, "+", pal().on_accent, 16.0, true);
 
     // Search.
     let search_on = app.searching && app.focused == "chats";
-    p.fill(10.0, 44.0, w - 20.0, 30.0, SURFACE, 8.0);
+    p.fill(10.0, 44.0, w - 20.0, 30.0, pal().surface, 8.0);
     if search_on {
-        p.border(10.0, 44.0, w - 20.0, 30.0, ACCENT, 8.0);
+        p.border(10.0, 44.0, w - 20.0, 30.0, pal().accent, 8.0);
     }
-    p.border(21.0, 53.0, 10.0, 10.0, DIM, 5.0);
-    p.fill(30.0, 62.0, 4.0, 2.0, DIM, 1.0);
+    p.border(21.0, 53.0, 10.0, 10.0, pal().dim, 5.0);
+    p.fill(30.0, 62.0, 4.0, 2.0, pal().dim, 1.0);
     let label = if app.query.is_empty() && !search_on {
         "Search".to_string()
     } else {
         app.query.clone()
     };
-    let color = if app.query.is_empty() && !search_on { DIM } else { INK };
+    let color = if app.query.is_empty() && !search_on { pal().dim } else { pal().ink };
     let shown = p.fit(&label, w - 96.0, 13.0);
     p.text(42.0, 49.0, w - 90.0, 20.0, &shown, color, 13.0, false);
     if search_on {
         let cx = 42.0 + p.tw(&shown, 13.0) + 1.0;
-        p.fill(cx, 50.0, 2.0, 18.0, ACCENT, 0.0);
+        p.fill(cx, 50.0, 2.0, 18.0, pal().accent, 0.0);
     }
     let chip = if search_on || !app.query.is_empty() { "esc" } else { "/" };
     let cw = p.tw(chip, 10.0) + 10.0;
-    p.fill(w - 20.0 - cw - 6.0, 51.0, cw, 16.0, LINE, 4.0);
-    p.centered(w - 20.0 - cw - 6.0, 51.0, cw, 16.0, chip, DIM, 10.0, false);
+    p.fill(w - 20.0 - cw - 6.0, 51.0, cw, 16.0, pal().line, 4.0);
+    p.centered(w - 20.0 - cw - 6.0, 51.0, cw, 16.0, chip, pal().dim, 10.0, false);
 
     // Conversations.
     let rows = (((h - LIST_TOP) / ROW_H).floor().max(1.0)) as usize;
@@ -678,14 +843,14 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         for i in 0..rows.min(12) {
             let y = LIST_TOP + i as f32 * ROW_H;
             let a = [70.0, 55.0, 82.0, 48.0, 64.0, 76.0, 52.0, 60.0, 72.0, 44.0, 68.0, 58.0][i];
-            p.circle(16.0, y + 8.0, 32.0, SURFACE);
-            p.fill(58.0, y + 13.0, (w - 80.0) * a / 100.0 * 0.6, 8.0, SURFACE, 4.0);
-            p.fill(58.0, y + 28.0, (w - 80.0) * a / 100.0, 8.0, "#23232e", 4.0);
+            p.circle(16.0, y + 8.0, 32.0, pal().surface);
+            p.fill(58.0, y + 13.0, (w - 80.0) * a / 100.0 * 0.6, 8.0, pal().surface, 4.0);
+            p.fill(58.0, y + 28.0, (w - 80.0) * a / 100.0, 8.0, pal().skeleton, 4.0);
         }
         return with_grip(p);
     }
     if app.visible.is_empty() {
-        p.centered(0.0, LIST_TOP + 20.0, w, 20.0, "No matches", DIM, 12.0, false);
+        p.centered(0.0, LIST_TOP + 20.0, w, 20.0, "No matches", pal().dim, 12.0, false);
         return with_grip(p);
     }
     let selected = app.selected_index();
@@ -696,39 +861,44 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         let y = LIST_TOP + (row - top) as f32 * ROW_H;
         let focused = app.focused == "chats";
         p.cursor(6.0, y, w - 12.0, ROW_H - 2.0, Cursor::Pointer);
-        if Some(row) == selected {
-            p.fill(6.0, y, w - 12.0, ROW_H - 2.0, SELECTED, 8.0);
-            if focused {
-                p.fill(6.0, y + 10.0, 3.0, ROW_H - 22.0, ACCENT, 1.5);
+        // On a selection in the accent colour (Messages' blue row) all the
+        // row's ink turns to `sel_ink`.
+        let sel = Some(row) == selected;
+        let solid = sel && pal().selected == pal().accent;
+        let ink = |normal: &'static str| if solid { pal().sel_ink } else { normal };
+        if sel {
+            p.fill(6.0, y, w - 12.0, ROW_H - 2.0, pal().selected, 8.0);
+            if focused && !solid {
+                p.fill(6.0, y + 10.0, 3.0, ROW_H - 22.0, pal().accent, 1.5);
             }
         }
         let photo = (!c.group).then(|| c.members.first().cloned()).flatten();
         if !photo.is_some_and(|h| face(&mut p, app, &h, 16.0, y + 7.0, 32.0, 0.0)) {
             p.circle(16.0, y + 7.0, 32.0, tone(c.tone));
-            p.centered(16.0, y + 13.0, 32.0, 20.0, &c.initials, DARK, 11.0, true);
+            p.centered(16.0, y + 13.0, 32.0, 20.0, &c.initials, pal().on_accent, 11.0, true);
         }
         let unread = app.unread(c);
         let time = list_time(c.date);
         let time_w = p.tw(&time, 11.0) + 4.0;
         let name_w = w - 62.0 - 18.0 - time_w - 6.0;
-        p.text(58.0, y + 6.0, name_w, 20.0, &p.fit(&c.title, name_w, 13.0), HIGH, 13.0, unread > 0);
-        p.right(w - 18.0 - time_w, y + 7.0, time_w, 18.0, &time, if unread > 0 { ACCENT } else { DIM }, 11.0, false);
+        p.text(58.0, y + 6.0, name_w, 20.0, &p.fit(&c.title, name_w, 13.0), ink(pal().high), 13.0, unread > 0);
+        p.right(w - 18.0 - time_w, y + 7.0, time_w, 18.0, &time, ink(if unread > 0 { pal().accent } else { pal().dim }), 11.0, false);
         let mut tail = 0.0;
         if unread > 0 {
             let label = if unread > 99 { "99+".to_string() } else { unread.to_string() };
             let bw = (p.tw(&label, 10.0) + 10.0).max(16.0);
-            p.fill(w - 18.0 - bw, y + 26.0, bw, 16.0, ACCENT, 8.0);
-            p.centered(w - 18.0 - bw, y + 26.0, bw, 16.0, &label, DARK, 10.0, true);
+            p.fill(w - 18.0 - bw, y + 26.0, bw, 16.0, ink(pal().accent), 8.0);
+            p.centered(w - 18.0 - bw, y + 26.0, bw, 16.0, &label, if solid { pal().accent } else { pal().on_accent }, 10.0, true);
             tail += bw + 6.0;
         }
         if c.is_sms() {
             let label = if c.service == "RCS" { "RCS" } else { "SMS" };
             let tw = p.tw(label, 10.0) + 2.0;
-            p.right(w - 18.0 - tail - tw, y + 26.0, tw, 16.0, label, GREEN, 10.0, true);
+            p.right(w - 18.0 - tail - tw, y + 26.0, tw, 16.0, label, ink(pal().green), 10.0, true);
             tail += tw + 6.0;
         }
         let preview_w = w - 58.0 - 18.0 - tail;
-        p.text(58.0, y + 25.0, preview_w, 18.0, &p.fit(&c.preview, preview_w, 12.0), MUTED, 12.0, false);
+        p.text(58.0, y + 25.0, preview_w, 18.0, &p.fit(&c.preview, preview_w, 12.0), ink(pal().muted), 12.0, false);
     }
     with_grip(p)
 }
@@ -756,8 +926,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     app.pick_slots.clear();
     app.picker_rect = [0.0; 4];
     let k = app.scale;
-    let mut p = Paint::new(size, k, SURFACE);
-    p.pane(BG, !app.new_mode, false);
+    let mut p = Paint::new(size, k, pal().surface);
+    p.pane(pal().bg, !app.new_mode, false);
     let (w, h) = (p.w(), p.h());
     p.cursor(0.0, 0.0, w, h, Cursor::Default);
     // The list's drag handle reaches a little way into the thread.
@@ -771,7 +941,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         return p.finish();
     }
     let Some(convo) = app.open_convo().cloned() else {
-        p.centered(0.0, h / 2.0 - 10.0, w, 20.0, "Select a conversation", DIM, 13.0, false);
+        p.centered(0.0, h / 2.0 - 10.0, w, 20.0, "Select a conversation", pal().dim, 13.0, false);
         return p.finish();
     };
 
@@ -825,13 +995,16 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         match b {
             Block::Sep(day, at) => {
                 if top >= area_top {
-                    let label = format!("{day}  {at}");
-                    p.centered(0.0, top, w, 18.0, &label, DIM, 11.0, false);
+                    // "Today 9:41 AM", the day in bold.
+                    let (dw, aw) = (p.twb(day, 11.0, true), p.tw(at, 11.0));
+                    let x = (w - dw - 4.0 - aw) / 2.0;
+                    p.text(x, top, dw + 4.0, 18.0, day, pal().dim, 11.0, true);
+                    p.text(x + dw + 4.0, top, aw + 4.0, 18.0, at, pal().dim, 11.0, false);
                 }
             }
             Block::Event(t) => {
                 if top >= area_top {
-                    p.centered(0.0, top, w, 18.0, &p.fit(t, w - 40.0, 11.0), DIM, 11.0, false);
+                    p.centered(0.0, top, w, 18.0, &p.fit(t, w - 40.0, 11.0), pal().dim, 11.0, false);
                 }
             }
             Block::Name(name, t) => {
@@ -839,18 +1012,18 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     p.text(pad + 40.0, top, 200.0, 15.0, name, tone(*t), 11.0, false);
                 }
             }
-            Block::Bubble { guid, text, mine, sms, first, reactions, avatar, indent, faded, .. } => {
+            Block::Bubble { guid, text, mine, sms, last, reactions, avatar, indent, faded, .. } => {
                 let bold = bubble_bold(*mine);
                 let text_w = pl.lines.iter().map(|l| p.twb(&text[l.clone()], 13.0, bold)).fold(0.0, f32::max);
                 let bw = (text_w + 26.0).max(36.0);
                 let bx = if *mine { w - pad - bw } else { pad + if *indent { 30.0 } else { 0.0 } };
                 let bg = if *mine {
-                    if *sms { GREEN } else { ACCENT }
+                    if *sms { pal().green } else { pal().accent }
                 } else {
-                    SURFACE
+                    pal().surface
                 };
-                let bg = if *faded { mix(bg, BG, 0.45) } else { bg.to_string() };
-                let ink = if *mine { DARK } else { INK };
+                let bg = if *faded { mix(bg, pal().bg, 0.45) } else { bg.to_string() };
+                let ink = if *mine { pal().on_accent } else { pal().ink };
                 if top >= area_top - pl.h {
                     let y0 = top.max(area_top);
                     app.bubbles.push(crate::react::BubbleHit { guid: guid.clone(), rect: [bx, y0, bw, top + pl.h - y0] });
@@ -858,14 +1031,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                         tapbar_at = Some((bx, top, bw, pl.h, *mine));
                     }
                     p.fill(bx, top, bw, pl.h, &bg, 15.0);
-                    // Tail corners: squarer on the side facing the sender.
-                    let corner = 15.0_f32.min(pl.h / 2.0);
-                    let (cx, small) = if *mine { (bx + bw - corner, true) } else { (bx, true) };
-                    if small {
-                        p.fill(cx, top + pl.h - corner, corner, corner, &bg, 4.0);
-                        if !first {
-                            p.fill(cx, top, corner, corner, &bg, 4.0);
-                        }
+                    if *last {
+                        tail(&mut p, bx, bw, top, top + pl.h, &bg, *mine);
                     }
                     let hit = crate::select::TextHit {
                         guid: guid.clone(),
@@ -907,7 +1074,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     if let Some((initials, t, handle)) = avatar {
                         if !face(&mut p, app, handle, pad, top + pl.h - 22.0, 22.0, area_top) {
                             p.circle(pad, top + pl.h - 22.0, 22.0, tone(*t));
-                            p.centered(pad, top + pl.h - 19.0, 22.0, 16.0, initials, DARK, 9.0, true);
+                            p.centered(pad, top + pl.h - 19.0, 22.0, 16.0, initials, pal().on_accent, 9.0, true);
                         }
                     }
                 }
@@ -924,8 +1091,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                 }
                 let badge = |p: &mut Paint| {
                     if *video && top + ah / 2.0 - 22.0 >= area_top {
-                        p.circle(ax + aw / 2.0 - 22.0, top + ah / 2.0 - 22.0, 44.0, DARK);
-                        p.centered(ax + aw / 2.0 - 20.0, top + ah / 2.0 - 12.0, 44.0, 24.0, "▶", HIGH, 18.0, false);
+                        p.circle(ax + aw / 2.0 - 22.0, top + ah / 2.0 - 22.0, 44.0, pal().scrim);
+                        p.centered(ax + aw / 2.0 - 20.0, top + ah / 2.0 - 12.0, 44.0, 24.0, "▶", pal().scrim_ink, 18.0, false);
                     }
                 };
                 if *image {
@@ -950,13 +1117,13 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                 }
                 let label = &label;
                 if top >= area_top - ah + 20.0 {
-                    p.fill(ax, top, aw, ah, SURFACE, 15.0);
+                    p.fill(ax, top, aw, ah, pal().surface, 15.0);
                     if *image {
-                        p.border(ax + aw / 2.0 - 11.0, top + 40.0, 22.0, 18.0, MUTED, 4.0);
-                        p.circle(ax + aw / 2.0 - 5.0, top + 45.0, 5.0, MUTED);
-                        p.centered(ax + 8.0, top + 72.0, aw - 16.0, 18.0, &p.fit(label, aw - 16.0, 11.0), MUTED, 11.0, false);
+                        p.border(ax + aw / 2.0 - 11.0, top + 40.0, 22.0, 18.0, pal().muted, 4.0);
+                        p.circle(ax + aw / 2.0 - 5.0, top + 45.0, 5.0, pal().muted);
+                        p.centered(ax + 8.0, top + 72.0, aw - 16.0, 18.0, &p.fit(label, aw - 16.0, 11.0), pal().muted, 11.0, false);
                     } else {
-                        p.text(ax + 14.0, top + 11.0, aw - 20.0, 18.0, &p.fit(label, aw - 24.0, 12.0), MUTED, 12.0, false);
+                        p.text(ax + 14.0, top + 11.0, aw - 20.0, 18.0, &p.fit(label, aw - 24.0, 12.0), pal().muted, 12.0, false);
                     }
                 }
             }
@@ -972,13 +1139,13 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         }
     }
     if app.thread_loading && app.thread.is_empty() {
-        p.centered(0.0, h / 2.0, w, 20.0, "Loading…", DIM, 12.0, false);
+        p.centered(0.0, h / 2.0, w, 20.0, "Loading…", pal().dim, 12.0, false);
     }
     if app.scroll > 0 {
         let label = "↓ newest  End";
         let bw = p.tw(label, 11.0) + 20.0;
-        p.fill(w / 2.0 - bw / 2.0, h - 30.0, bw, 22.0, SELECTED, 11.0);
-        p.centered(w / 2.0 - bw / 2.0, h - 28.0, bw, 18.0, label, INK, 11.0, false);
+        p.fill(w / 2.0 - bw / 2.0, h - 30.0, bw, 22.0, pal().selected, 11.0);
+        p.centered(w / 2.0 - bw / 2.0, h - 28.0, bw, 18.0, label, pal().ink, 11.0, false);
     }
     thread_header(&mut p, app, &convo, w);
     if let Some(at) = tapbar_at {
@@ -990,6 +1157,20 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     p.finish()
 }
 
+/// The tail on the last bubble of a run: a horn at the bottom corner facing
+/// the sender, cut from a square by a rounded block of the pane's colour.
+fn tail(p: &mut Paint, bx: f32, bw: f32, top: f32, bottom: f32, color: &str, mine: bool) {
+    let mask_top = (bottom - 34.0).max(top);
+    if mine {
+        let r = bx + bw;
+        p.fill(r - 16.0, bottom - 18.0, 23.0, 18.0, color, 3.0);
+        p.fill(r + 0.5, mask_top, 20.0, bottom - 1.5 - mask_top, pal().bg, 10.0);
+    } else {
+        p.fill(bx - 7.0, bottom - 18.0, 23.0, 18.0, color, 3.0);
+        p.fill(bx - 20.5, mask_top, 20.0, bottom - 1.5 - mask_top, pal().bg, 10.0);
+    }
+}
+
 /// The conversation header, painted last on an opaque band so bubbles
 /// Reactions sit on the bubble's top corner, blue when one is mine.
 fn reaction_pill(p: &mut Paint, reactions: &[(String, bool)], bx: f32, bw: f32, top: f32, mine: bool) {
@@ -997,10 +1178,10 @@ fn reaction_pill(p: &mut Paint, reactions: &[(String, bool)], bx: f32, bw: f32, 
     let label = shown.join("");
     let rw = (shown.len() as f32 * 17.0 + 12.0).max(28.0);
     let rx = if mine { bx - 12.0 } else { bx + bw - rw + 12.0 };
-    let tint = if reactions.iter().any(|(_, m)| *m) { ACCENT } else { SURFACE };
-    p.fill(rx - 2.0, top - 15.0, rw + 4.0, 28.0, BG, 14.0);
+    let tint = if reactions.iter().any(|(_, m)| *m) { pal().accent } else { pal().surface };
+    p.fill(rx - 2.0, top - 15.0, rw + 4.0, 28.0, pal().bg, 14.0);
     p.fill(rx, top - 13.0, rw, 24.0, tint, 12.0);
-    p.centered(rx, top - 11.0, rw, 20.0, &label, INK, 13.0, false);
+    p.centered(rx, top - 11.0, rw, 20.0, &label, pal().ink, 13.0, false);
 }
 
 /// The tapback bar over (or, near the top, under) a bubble, and the menu a
@@ -1016,30 +1197,30 @@ fn draw_tapbar(p: &mut Paint, app: &mut App, (bx, top, bw, bh, mine): (f32, f32,
     let tx = if mine { bx + bw - tw } else { bx }.clamp(8.0, (w - tw - 8.0).max(8.0));
     let above = top - th - 8.0;
     let ty = if above >= 58.0 { above } else { (top + bh + 8.0).min(h - th - 4.0) };
-    p.fill(tx - 2.0, ty - 2.0, tw + 4.0, th + 4.0, BG, th / 2.0 + 2.0);
-    p.fill(tx, ty, tw, th, "#2d2d3b", th / 2.0);
-    p.border(tx, ty, tw, th, LINE, th / 2.0);
+    p.fill(tx - 2.0, ty - 2.0, tw + 4.0, th + 4.0, pal().bg, th / 2.0 + 2.0);
+    p.fill(tx, ty, tw, th, pal().raised, th / 2.0);
+    p.border(tx, ty, tw, th, pal().line, th / 2.0);
     for (i, slot) in slots.into_iter().enumerate() {
         let sx = tx + pad + i as f32 * cell;
         let chosen = matches!(&slot, crate::react::Slot::React(r) if Some(r) == current.as_ref());
         if chosen {
-            p.circle(sx + 2.0, ty + 6.0, cell - 4.0, ACCENT);
+            p.circle(sx + 2.0, ty + 6.0, cell - 4.0, pal().accent);
         }
         let (label, size) = match &slot {
             crate::react::Slot::React(r) => (r.shown().to_string(), 17.0),
             crate::react::Slot::More => ("+".to_string(), 17.0),
             crate::react::Slot::Copy => (String::new(), 0.0),
         };
-        p.centered(sx, ty + 10.0, cell, 24.0, &label, if chosen { HIGH } else { INK }, size, false);
+        p.centered(sx, ty + 10.0, cell, 24.0, &label, if chosen { pal().high } else { pal().ink }, size, false);
         p.cursor(sx, ty, cell, th, Cursor::Pointer);
         app.tap_slots.push((slot, [sx, ty, cell, th]));
     }
     // A custom emoji reaction of mine shows on the "+".
     if let Some(crate::model::React::Emoji(e)) = &current {
         let sx = tx + pad + 6.0 * cell;
-        p.fill(sx + 2.0, ty + 6.0, cell - 4.0, cell - 4.0, BG, (cell - 4.0) / 2.0);
-        p.circle(sx + 2.0, ty + 6.0, cell - 4.0, ACCENT);
-        p.centered(sx, ty + 10.0, cell, 24.0, e, HIGH, 17.0, false);
+        p.fill(sx + 2.0, ty + 6.0, cell - 4.0, cell - 4.0, pal().bg, (cell - 4.0) / 2.0);
+        p.circle(sx + 2.0, ty + 6.0, cell - 4.0, pal().accent);
+        p.centered(sx, ty + 10.0, cell, 24.0, e, pal().high, 17.0, false);
     }
     if bar.menu {
         let items = [(crate::react::Slot::Copy, "Copy")];
@@ -1048,11 +1229,11 @@ fn draw_tapbar(p: &mut Paint, app: &mut App, (bx, top, bw, bh, mine): (f32, f32,
         let mx = if mine { bx + bw - mw } else { bx }.clamp(8.0, (w - mw - 8.0).max(8.0));
         let below = top + bh + 8.0;
         let my = if ty > top { ty + th + 8.0 } else if below + mh <= h - 4.0 { below } else { (top - mh - 8.0).max(58.0) };
-        p.fill(mx, my, mw, mh, "#2d2d3b", 10.0);
-        p.border(mx, my, mw, mh, LINE, 10.0);
+        p.fill(mx, my, mw, mh, pal().raised, 10.0);
+        p.border(mx, my, mw, mh, pal().line, 10.0);
         for (i, (slot, label)) in items.into_iter().enumerate() {
             let ry = my + 4.0 + i as f32 * row;
-            p.text(mx + 14.0, ry + 6.0, mw - 28.0, 18.0, label, INK, 13.0, false);
+            p.text(mx + 14.0, ry + 6.0, mw - 28.0, 18.0, label, pal().ink, 13.0, false);
             p.cursor(mx, ry, mw, row, Cursor::Pointer);
             app.tap_slots.push((slot, [mx, ry, mw, row]));
         }
@@ -1074,26 +1255,26 @@ fn draw_picker(p: &mut Paint, app: &mut App, w: f32, h: f32) {
     let (px, py) = (w - pw - 16.0, h - ph - 8.0);
     app.picker_rect = [px, py, pw, ph];
     p.cursor(px, py, pw, ph, Cursor::Default);
-    p.fill(px - 2.0, py - 2.0, pw + 4.0, ph + 4.0, BG, 16.0);
-    p.fill(px, py, pw, ph, "#26262f", 14.0);
-    p.border(px, py, pw, ph, LINE, 14.0);
+    p.fill(px - 2.0, py - 2.0, pw + 4.0, ph + 4.0, pal().bg, 16.0);
+    p.fill(px, py, pw, ph, pal().popover, 14.0);
+    p.border(px, py, pw, ph, pal().line, 14.0);
 
     // Search.
     let (sx, sy, sw, sh) = (px + 12.0, py + 12.0, pw - 24.0, 30.0);
-    p.fill(sx, sy, sw, sh, SURFACE, 15.0);
-    p.circle(sx + 12.0, sy + 9.0, 10.0, DIM);
-    p.circle(sx + 14.0, sy + 11.0, 6.0, SURFACE);
+    p.fill(sx, sy, sw, sh, pal().surface, 15.0);
+    p.circle(sx + 12.0, sy + 9.0, 10.0, pal().dim);
+    p.circle(sx + 14.0, sy + 11.0, 6.0, pal().surface);
     let title = match &picker.target {
         Target::Composer => "Search emoji",
         Target::React(_) => "React with any emoji",
     };
     if picker.query.is_empty() {
-        p.text(sx + 36.0, sy + 6.0, sw - 44.0, 18.0, title, DIM, 12.0, false);
-        p.fill(sx + 31.0, sy + 7.0, 2.0, 16.0, ACCENT, 1.0);
+        p.text(sx + 36.0, sy + 6.0, sw - 44.0, 18.0, title, pal().dim, 12.0, false);
+        p.fill(sx + 31.0, sy + 7.0, 2.0, 16.0, pal().accent, 1.0);
     } else {
-        p.text(sx + 32.0, sy + 6.0, sw - 40.0, 18.0, &picker.query, INK, 12.0, false);
+        p.text(sx + 32.0, sy + 6.0, sw - 40.0, 18.0, &picker.query, pal().ink, 12.0, false);
         let cx = sx + 32.0 + p.tw(&picker.query, 12.0) + 1.0;
-        p.fill(cx.min(sx + sw - 8.0), sy + 7.0, 2.0, 16.0, ACCENT, 1.0);
+        p.fill(cx.min(sx + sw - 8.0), sy + 7.0, 2.0, 16.0, pal().accent, 1.0);
     }
 
     // Group tabs.
@@ -1102,9 +1283,9 @@ fn draw_picker(p: &mut Paint, app: &mut App, w: f32, h: f32) {
     for (i, (_, icon, _)) in GROUPS.iter().enumerate() {
         let tx = px + 12.0 + i as f32 * tab;
         if picker.query.is_empty() && i == picker.group {
-            p.fill(tx + 2.0, ty, tab - 4.0, 30.0, SELECTED, 8.0);
+            p.fill(tx + 2.0, ty, tab - 4.0, 30.0, pal().selected, 8.0);
         }
-        p.centered(tx, ty + 5.0, tab, 22.0, icon, INK, 15.0, false);
+        p.centered(tx, ty + 5.0, tab, 22.0, icon, pal().ink, 15.0, false);
         p.cursor(tx, ty, tab, 30.0, Cursor::Pointer);
         app.pick_slots.push((Pick::Group(i), [tx, ty, tab, 30.0]));
     }
@@ -1119,7 +1300,7 @@ fn draw_picker(p: &mut Paint, app: &mut App, w: f32, h: f32) {
         format!("{} found", list.len())
     };
     let ly = ty + 38.0;
-    p.text(px + 14.0, ly, pw - 28.0, 16.0, &label, DIM, 11.0, false);
+    p.text(px + 14.0, ly, pw - 28.0, 16.0, &label, pal().dim, 11.0, false);
     let gy = ly + 20.0;
     let cell = 38.0;
     let cols = ((pw - 16.0) / cell).floor().max(1.0) as usize;
@@ -1131,7 +1312,7 @@ fn draw_picker(p: &mut Paint, app: &mut App, w: f32, h: f32) {
     for (n, e) in list.iter().enumerate().skip(scroll * cols).take(visible * cols) {
         let i = n - scroll * cols;
         let (cx, cy) = (gx + (i % cols) as f32 * cell, gy + (i / cols) as f32 * cell);
-        p.centered(cx, cy + 7.0, cell, 26.0, e.as_str(), INK, 20.0, false);
+        p.centered(cx, cy + 7.0, cell, 26.0, e.as_str(), pal().ink, 20.0, false);
         p.cursor(cx, cy, cell, cell, Cursor::Pointer);
         app.pick_slots.push((Pick::Emoji(e.as_str()), [cx, cy, cell, cell]));
     }
@@ -1139,7 +1320,7 @@ fn draw_picker(p: &mut Paint, app: &mut App, w: f32, h: f32) {
         let track = py + ph - 8.0 - gy;
         let thumb = (track * visible as f32 / rows as f32).max(16.0);
         let at = gy + (track - thumb) * scroll as f32 / (rows - visible) as f32;
-        p.fill(px + pw - 7.0, at, 3.0, thumb, LINE, 1.5);
+        p.fill(px + pw - 7.0, at, 3.0, thumb, pal().line, 1.5);
     }
 }
 
@@ -1155,17 +1336,17 @@ pub fn smiley_box(w: f32) -> [f32; 4] {
 fn thread_header(p: &mut Paint, app: &mut App, convo: &model::Convo, w: f32) {
     // Rounded at the top with the pane, square where it meets the thread.
     let r = if app.new_mode { 0.0 } else { PANE_RADIUS };
-    p.fill(0.0, 0.0, w, 49.0, BG, r);
-    p.fill(0.0, r, w, 49.0 - r, BG, 0.0);
+    p.fill(0.0, 0.0, w, 49.0, pal().bg, r);
+    p.fill(0.0, r, w, 49.0 - r, pal().bg, 0.0);
     let mut x = 18.0;
     if convo.group && !convo.members.is_empty() {
         for (i, m) in convo.members.iter().take(3).enumerate() {
             let name = app.contacts.display(m);
             let t = model::tone_for(&format!("h:{}", model::handle_key(m)));
-            p.circle(x - 2.0, 12.0, 26.0, BG);
+            p.circle(x - 2.0, 12.0, 26.0, pal().bg);
             if !face(p, app, m, x, 14.0, 22.0, 0.0) {
                 p.circle(x, 14.0, 22.0, tone(t));
-                p.centered(x, 17.0, 22.0, 16.0, &model::initials(&name), DARK, 9.0, true);
+                p.centered(x, 17.0, 22.0, 16.0, &model::initials(&name), pal().on_accent, 9.0, true);
             }
             x += if i + 1 < convo.members.len().min(3) { 16.0 } else { 30.0 };
         }
@@ -1173,15 +1354,15 @@ fn thread_header(p: &mut Paint, app: &mut App, convo: &model::Convo, w: f32) {
         let photo = convo.members.first().is_some_and(|m| face(p, app, m, x, 10.0, 30.0, 0.0));
         if !photo {
             p.circle(x, 10.0, 30.0, tone(convo.tone));
-            p.centered(x, 15.0, 30.0, 20.0, &convo.initials, DARK, 11.0, true);
+            p.centered(x, 15.0, 30.0, 20.0, &convo.initials, pal().on_accent, 11.0, true);
         }
         x += 40.0;
     }
     let name_w = p.twb(&convo.title, 14.0, true).min(w * 0.45);
-    p.text(x, 14.0, name_w + 4.0, 22.0, &p.fit(&convo.title, w * 0.45, 14.0), HIGH, 14.0, true);
+    p.text(x, 14.0, name_w + 4.0, 22.0, &p.fit(&convo.title, w * 0.45, 14.0), pal().high, 14.0, true);
     let sub_x = x + name_w + 14.0;
-    p.text(sub_x, 16.0, (w - sub_x - 16.0).max(0.0), 18.0, &p.fit(&convo.subtitle, w - sub_x - 16.0, 12.0), DIM, 12.0, false);
-    p.fill(0.0, 49.0, w, 1.0, SURFACE, 0.0);
+    p.text(sub_x, 16.0, (w - sub_x - 16.0).max(0.0), 18.0, &p.fit(&convo.subtitle, w - sub_x - 16.0, 12.0), pal().dim, 12.0, false);
+    p.fill(0.0, 49.0, w, 1.0, pal().surface, 0.0);
 }
 
 // ---------------------------------------------------------------- native: viewer
@@ -1190,7 +1371,7 @@ fn thread_header(p: &mut Paint, app: &mut App, convo: &model::Convo, w: f32) {
 /// over `app.viewer_box` by the controller; this draws everything around it.
 pub fn native_viewer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = app.scale;
-    let mut p = Paint::new(size, k, DARK);
+    let mut p = Paint::new(size, k, pal().on_accent);
     let (w, h) = (p.w(), p.h());
     let Some(v) = &app.viewer else {
         return p.finish();
@@ -1202,17 +1383,17 @@ pub fn native_viewer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     // Header: who sent it and when, position, close.
     let who = if shot.from.is_empty() { "You".to_string() } else { app.contacts.display(&shot.from) };
     let (day, at) = sep_label(shot.date);
-    p.text(20.0, 15.0, w * 0.4, 20.0, &p.fit(&who, w * 0.4, 14.0), HIGH, 14.0, true);
+    p.text(20.0, 15.0, w * 0.4, 20.0, &p.fit(&who, w * 0.4, 14.0), pal().high, 14.0, true);
     let sub_x = 20.0 + p.twb(&p.fit(&who, w * 0.4, 14.0), 14.0, true) + 14.0;
     let kind = if shot.video { "Video" } else { "Photo" };
-    p.text(sub_x, 17.0, (w * 0.5).max(0.0), 18.0, &format!("{day} {at} · {kind}"), DIM, 12.0, false);
+    p.text(sub_x, 17.0, (w * 0.5).max(0.0), 18.0, &format!("{day} {at} · {kind}"), pal().dim, 12.0, false);
     if count > 1 {
         let label = format!("{} / {count}", index + 1);
-        p.centered(w / 2.0 - 60.0, 17.0, 120.0, 18.0, &label, MUTED, 12.0, false);
+        p.centered(w / 2.0 - 60.0, 17.0, 120.0, 18.0, &label, pal().muted, 12.0, false);
     }
-    p.circle(w - 46.0, 10.0, 30.0, SURFACE);
-    p.centered(w - 46.0, 15.0, 30.0, 20.0, "✕", INK, 13.0, false);
-    p.fill(0.0, 49.0, w, 1.0, SURFACE, 0.0);
+    p.circle(w - 46.0, 10.0, 30.0, pal().surface);
+    p.centered(w - 46.0, 15.0, 30.0, 20.0, "✕", pal().ink, 13.0, false);
+    p.fill(0.0, 49.0, w, 1.0, pal().surface, 0.0);
 
     // Picture area, with arrows to browse either side.
     let side = 56.0;
@@ -1233,21 +1414,21 @@ pub fn native_viewer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     p.cursor(bx, by + bh, bw, h - by - bh, Cursor::Pointer);
     let mid = by + bh / 2.0 - 18.0;
     if index > 0 {
-        p.circle(10.0, mid, 36.0, SURFACE);
-        p.centered(10.0, mid + 7.0, 36.0, 22.0, "‹", INK, 20.0, true);
+        p.circle(10.0, mid, 36.0, pal().surface);
+        p.centered(10.0, mid + 7.0, 36.0, 22.0, "‹", pal().ink, 20.0, true);
     }
     if index + 1 < count {
-        p.circle(w - 46.0, mid, 36.0, SURFACE);
-        p.centered(w - 46.0, mid + 7.0, 36.0, 22.0, "›", INK, 20.0, true);
+        p.circle(w - 46.0, mid, 36.0, pal().surface);
+        p.centered(w - 46.0, mid + 7.0, 36.0, 22.0, "›", pal().ink, 20.0, true);
     }
     match app.full.get(&shot.id) {
         Some(FullImg::Ready(_)) => {}
         Some(FullImg::Failed(e)) => {
-            p.centered(bx, by + bh / 2.0 - 20.0, bw, 20.0, &p.fit(&shot.name, bw, 13.0), MUTED, 13.0, false);
+            p.centered(bx, by + bh / 2.0 - 20.0, bw, 20.0, &p.fit(&shot.name, bw, 13.0), pal().muted, 13.0, false);
             let e = e.lines().last().unwrap_or("unavailable");
-            p.centered(bx, by + bh / 2.0 + 4.0, bw, 18.0, &p.fit(e, bw, 12.0), RED, 12.0, false);
+            p.centered(bx, by + bh / 2.0 + 4.0, bw, 18.0, &p.fit(e, bw, 12.0), pal().red, 12.0, false);
         }
-        _ => p.centered(bx, by + bh / 2.0 - 10.0, bw, 20.0, if shot.video { "Loading video frame…" } else { "Loading photo…" }, DIM, 13.0, false),
+        _ => p.centered(bx, by + bh / 2.0 - 10.0, bw, 20.0, if shot.video { "Loading video frame…" } else { "Loading photo…" }, pal().dim, 13.0, false),
     }
 
     // Caption.
@@ -1271,7 +1452,7 @@ pub fn native_viewer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     } else {
         shot.name.clone()
     };
-    p.centered(bx, h - 36.0, bw, 18.0, &p.fit(&caption, bw, 12.0), DIM, 12.0, false);
+    p.centered(bx, h - 36.0, bw, 18.0, &p.fit(&caption, bw, 12.0), pal().dim, 12.0, false);
     p.finish()
 }
 
@@ -1280,33 +1461,33 @@ fn connecting(p: &mut Paint, app: &App, w: f32, h: f32) {
     let x = (w - cw) / 2.0;
     let y = (h / 2.0 - 120.0).max(20.0);
     let title = "Connecting to your Mac";
-    p.text(x, y, cw, 22.0, title, HIGH, 16.0, true);
+    p.text(x, y, cw, 22.0, title, pal().high, 16.0, true);
     let host = if app.demo { "demo data".to_string() } else { format!("ssh {}", app.host) };
-    p.mono(x + p.tw(title, 16.0) + 12.0, y + 3.0, 160.0, 18.0, &host, DIM, 12.0, false);
+    p.mono(x + p.tw(title, 16.0) + 12.0, y + 3.0, 160.0, 18.0, &host, pal().dim, 12.0, false);
     let list_y = y + 36.0;
-    p.fill(x, list_y, cw, 12.0 + 32.0 * STEPS.len() as f32, SIDEBAR, 10.0);
+    p.fill(x, list_y, cw, 12.0 + 32.0 * STEPS.len() as f32, pal().sidebar, 10.0);
     for (i, (name, step)) in STEPS.iter().zip(&app.steps).enumerate() {
         let ry = list_y + 6.0 + i as f32 * 32.0;
-        let dot = if step.done { GREEN } else if step.active { ACCENT } else { LINE };
+        let dot = if step.done { pal().green } else if step.active { pal().accent } else { pal().line };
         p.circle(x + 14.0, ry + 12.0, 8.0, dot);
-        p.text(x + 32.0, ry + 6.0, 200.0, 20.0, name, if step.done || step.active { INK } else { DIM }, 13.0, false);
-        p.right(x + cw - 200.0, ry + 7.0, 186.0, 18.0, &step.detail, DIM, 11.0, false);
+        p.text(x + 32.0, ry + 6.0, 200.0, 20.0, name, if step.done || step.active { pal().ink } else { pal().dim }, 13.0, false);
+        p.right(x + cw - 200.0, ry + 7.0, 186.0, 18.0, &step.detail, pal().dim, 11.0, false);
     }
     let done = app.steps.iter().filter(|s| s.done).count() as f32;
     let active = app.steps.iter().any(|s| s.active) as u8 as f32 * 0.5;
     let bar_y = list_y + 12.0 + 32.0 * STEPS.len() as f32 + 14.0;
-    p.fill(x, bar_y, cw, 4.0, SURFACE, 2.0);
-    p.fill(x, bar_y, cw * ((done + active) / STEPS.len() as f32).min(1.0), 4.0, ACCENT, 2.0);
+    p.fill(x, bar_y, cw, 4.0, pal().surface, 2.0);
+    p.fill(x, bar_y, cw * ((done + active) / STEPS.len() as f32).min(1.0), 4.0, pal().accent, 2.0);
     let mut ny = bar_y + 18.0;
     if let Some(problem) = &app.problem {
         for line in p.wrap(problem, cw, 12.0, false).iter().take(3) {
-            p.text(x, ny, cw, 18.0, line, RED, 12.0, false);
+            p.text(x, ny, cw, 18.0, line, pal().red, 12.0, false);
             ny += 18.0;
         }
         ny += 4.0;
     }
     for line in p.wrap("Read-only access to ~/Library/Messages/chat.db. Messages are sent through the Messages app on the Mac.", cw, 12.0, false) {
-        p.text(x, ny, cw, 18.0, &line, DIM, 12.0, false);
+        p.text(x, ny, cw, 18.0, &line, pal().dim, 12.0, false);
         ny += 18.0;
     }
 }
@@ -1315,28 +1496,28 @@ fn new_message(p: &mut Paint, app: &mut App, w: f32, h: f32) {
     let suggestions = app.suggestions();
     let mut y = 10.0;
     if let Some((name, handle)) = &app.recipient {
-        p.text(20.0, y, w - 40.0, 20.0, &format!("To {name} · {}", model::pretty_handle(handle)), HIGH, 13.0, true);
-        p.text(20.0, y + 22.0, w - 40.0, 18.0, "Write your message below and press Enter to send.", DIM, 12.0, false);
+        p.text(20.0, y, w - 40.0, 20.0, &format!("To {name} · {}", model::pretty_handle(handle)), pal().high, 13.0, true);
+        p.text(20.0, y + 22.0, w - 40.0, 18.0, "Write your message below and press Enter to send.", pal().dim, 12.0, false);
         let pending = blocks(app);
         if !pending.is_empty() {
-            p.right(20.0, h - 30.0, w - 40.0, 18.0, "Sending…", DIM, 11.0, false);
+            p.right(20.0, h - 30.0, w - 40.0, 18.0, "Sending…", pal().dim, 11.0, false);
         }
         return;
     }
     if !suggestions.is_empty() {
-        p.mono(20.0, y, 120.0, 16.0, "CONTACTS", DIM, 11.0, true);
+        p.mono(20.0, y, 120.0, 16.0, "CONTACTS", pal().dim, 11.0, true);
         y += 24.0;
         for (i, (name, handle)) in suggestions.iter().enumerate() {
             if i == app.sugg_sel {
-                p.fill(10.0, y, w - 20.0, 40.0, SURFACE, 8.0);
+                p.fill(10.0, y, w - 20.0, 40.0, pal().surface, 8.0);
             }
             let t = model::tone_for(&format!("h:{}", model::handle_key(handle)));
             if !face(p, app, handle, 20.0, y + 6.0, 28.0, 0.0) {
                 p.circle(20.0, y + 6.0, 28.0, tone(t));
-                p.centered(20.0, y + 10.0, 28.0, 20.0, &model::initials(name), DARK, 10.0, true);
+                p.centered(20.0, y + 10.0, 28.0, 20.0, &model::initials(name), pal().on_accent, 10.0, true);
             }
-            p.text(60.0, y + 10.0, 200.0, 20.0, &p.fit(name, 200.0, 13.0), HIGH, 13.0, false);
-            p.text(270.0, y + 11.0, w - 290.0, 18.0, &model::pretty_handle(handle), MUTED, 12.0, false);
+            p.text(60.0, y + 10.0, 200.0, 20.0, &p.fit(name, 200.0, 13.0), pal().high, 13.0, false);
+            p.text(270.0, y + 11.0, w - 290.0, 18.0, &model::pretty_handle(handle), pal().muted, 12.0, false);
             y += 42.0;
         }
     }
@@ -1347,12 +1528,12 @@ fn new_message(p: &mut Paint, app: &mut App, w: f32, h: f32) {
     } else {
         "↑ ↓ to choose, Enter to pick, Esc to cancel"
     };
-    p.centered(0.0, (h / 2.0).max(y + 20.0), w, 18.0, hint, DIM, 12.0, false);
+    p.centered(0.0, (h / 2.0).max(y + 20.0), w, 18.0, hint, pal().dim, 12.0, false);
 }
 
 pub fn native_footer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = (f32::from(size[1]) / 24.0).max(0.5);
-    let mut p = Paint::new(size, k, SURFACE);
+    let mut p = Paint::new(size, k, pal().surface);
     let (w, h) = (p.w(), p.h());
     // One line, centred like the renderer badge seated at its right end.
     let ty = (h - 16.0) / 2.0;
@@ -1362,15 +1543,15 @@ pub fn native_footer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let sw = p.tw(&status, 11.0) + 4.0;
     let sx = (right - sw).max(left);
     p.circle(sx - 12.0, h / 2.0 - 3.0, 6.0, dot);
-    p.right(sx, ty, right - sx, 16.0, &status, DIM, 11.0, false);
+    p.right(sx, ty, right - sx, 16.0, &status, pal().dim, 11.0, false);
     let room = sx - 24.0 - left;
     if !app.status.is_empty() {
         // A note replaces the key hints until it fades.
         let failed = ["fail", "not sent", "not allowed", "could not", "are off", "cannot"]
             .iter()
             .any(|w| app.status.to_lowercase().contains(w));
-        p.circle(left, h / 2.0 - 3.0, 6.0, if failed { RED } else { ACCENT });
-        p.text(left + 14.0, ty, room - 14.0, 16.0, &p.fit(&app.status, room - 14.0, 11.0), INK, 11.0, false);
+        p.circle(left, h / 2.0 - 3.0, 6.0, if failed { pal().red } else { pal().accent });
+        p.text(left + 14.0, ty, room - 14.0, 16.0, &p.fit(&app.status, room - 14.0, 11.0), pal().ink, 11.0, false);
     } else {
         let mut x = left;
         for (key, label) in hints(app) {
@@ -1378,9 +1559,9 @@ pub fn native_footer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
             if x + need > left + room {
                 break;
             }
-            p.text(x, ty, 80.0, 16.0, key, INK, 11.0, false);
+            p.text(x, ty, 80.0, 16.0, key, pal().ink, 11.0, false);
             x += p.tw(key, 11.0) + 6.0;
-            p.text(x, ty, 160.0, 16.0, label, DIM, 11.0, false);
+            p.text(x, ty, 160.0, 16.0, label, pal().dim, 11.0, false);
             x += p.tw(label, 11.0) + 16.0;
         }
     }
@@ -1410,21 +1591,21 @@ fn composer_state(app: &App) -> (bool, bool, &'static str) {
 /// takes the conversation's colour (blue iMessage, green SMS).
 pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = app.scale;
-    let mut p = Paint::new(size, k, SURFACE);
-    p.pane(BG, false, true);
+    let mut p = Paint::new(size, k, pal().surface);
+    p.pane(pal().bg, false, true);
     let (w, h) = (p.w(), p.h());
     app.composer_width = size[0];
     let focused = app.focused == "composer";
     let (enabled, sms, placeholder) = composer_state(app);
-    p.fill(0.0, 0.0, w, 1.0, SURFACE, 0.0);
+    p.fill(0.0, 0.0, w, 1.0, pal().surface, 0.0);
 
     let pad = 22.0;
     let button = 34.0;
     let (fx, fy) = (pad, 9.0);
     let (fw, fh) = ((w - 2.0 * pad - button - 10.0).max(60.0), (h - 18.0).max(20.0));
     let radius = 17.0_f32.min(fh / 2.0);
-    p.fill(fx, fy, fw, fh, if focused || app.drop_hover { "#2d2d3b" } else { SURFACE }, radius);
-    p.border(fx, fy, fw, fh, if focused || app.drop_hover { ACCENT } else { LINE }, radius);
+    p.fill(fx, fy, fw, fh, if focused || app.drop_hover { pal().field_focus } else { pal().field }, radius);
+    p.border(fx, fy, fw, fh, if focused || app.drop_hover { pal().accent } else { pal().line }, radius);
 
     // Files to send, as chips across the top of the field.
     app.chip_hits.clear();
@@ -1439,12 +1620,12 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
             let cw = tw + 34.0;
             if x + cw > end {
                 let more = format!("+{} more", labels.len() - i);
-                p.text(x, cy + 3.0, end - x, 18.0, &more, DIM, 12.0, false);
+                p.text(x, cy + 3.0, end - x, 18.0, &more, pal().dim, 12.0, false);
                 break;
             }
-            p.fill(x, cy, cw, ch, SELECTED, 12.0);
-            p.text(x + 10.0, cy + 3.0, tw + 4.0, 18.0, label, INK, 12.0, false);
-            p.centered(x + cw - 22.0, cy + 2.0, 18.0, 20.0, "×", DIM, 14.0, true);
+            p.fill(x, cy, cw, ch, pal().selected, 12.0);
+            p.text(x + 10.0, cy + 3.0, tw + 4.0, 18.0, label, pal().ink, 12.0, false);
+            p.centered(x + cw - 22.0, cy + 2.0, 18.0, 20.0, "×", pal().dim, 14.0, true);
             p.cursor(x + cw - 24.0, cy, 24.0, ch, Cursor::Pointer);
             app.chip_hits.push([x + cw - 24.0, cy, 24.0, ch]);
             x += cw + 6.0;
@@ -1469,18 +1650,18 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         placeholder
     };
     if text.is_empty() {
-        p.text(tx, top, inner, line_h, placeholder, DIM, 13.0, false);
+        p.text(tx, top, inner, line_h, placeholder, pal().dim, 13.0, false);
         if focused {
-            p.fill(tx - 1.0, top + 1.0, 2.0, line_h - 2.0, ACCENT, 1.0);
+            p.fill(tx - 1.0, top + 1.0, 2.0, line_h - 2.0, pal().accent, 1.0);
         }
     } else {
         for (i, &(a, b)) in rows.iter().enumerate().skip(first).take(visible) {
             let y = top + (i - first) as f32 * line_h;
-            let node = p.text_node(tx, y, inner + 8.0, line_h, &text[a..b], INK, 13.0, false, false);
+            let node = p.text_node(tx, y, inner + 8.0, line_h, &text[a..b], pal().ink, 13.0, false, false);
             if focused && i == row {
                 match node {
-                    Some(node) => p.s.text_carets.push(TextCaret { node, byte, color: ACCENT.into() }),
-                    None => p.fill(tx - 1.0, y + 1.0, 2.0, line_h - 2.0, ACCENT, 1.0),
+                    Some(node) => p.s.text_carets.push(TextCaret { node, byte, color: pal().accent.into() }),
+                    None => p.fill(tx - 1.0, y + 1.0, 2.0, line_h - 2.0, pal().accent, 1.0),
                 }
             }
         }
@@ -1494,17 +1675,17 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     // Centered on one line; on several it stays by the last.
     let mid = fy + fh - (fh / 2.0).min(18.0);
     if open {
-        p.circle(ex + 3.0, mid - 14.0, 28.0, SELECTED);
+        p.circle(ex + 3.0, mid - 14.0, 28.0, pal().selected);
     }
-    p.centered(ex, mid - 11.0, ew, 22.0, "🙂", INK, 15.0, false);
+    p.centered(ex, mid - 11.0, ew, 22.0, "🙂", pal().ink, 15.0, false);
     p.cursor(ex, 0.0, ew, h, Cursor::Pointer);
     p.cursor(w - 60.0, 0.0, 60.0, h, if ready { Cursor::Pointer } else { Cursor::Default });
     p.cursor(0.0, 0.0, GRIP_OUT, h, Cursor::ColumnResize);
     let bx = w - pad - button;
     let by = fy + fh / 2.0 - button / 2.0;
-    let color = if !ready { SURFACE } else if sms { GREEN } else { ACCENT };
+    let color = if !ready { pal().surface } else if sms { pal().green } else { pal().accent };
     p.circle(bx, by, button, color);
-    p.centered(bx, by + 7.0, button, 20.0, "↑", if ready { DARK } else { DIM }, 16.0, true);
+    p.centered(bx, by + 7.0, button, 20.0, "↑", if ready { pal().on_accent } else { pal().dim }, 16.0, true);
     p.finish()
 }
 
@@ -1517,7 +1698,7 @@ fn chip_labels(app: &App) -> Vec<String> {
 }
 
 pub fn cell_composer(app: &mut App, buf: &mut Buffer) -> bool {
-    clear(buf, BG);
+    clear(buf, pal().bg);
     let focused = app.focused == "composer";
     let (enabled, sms, placeholder) = composer_state(app);
     let mut c = Cells { buf };
@@ -1532,7 +1713,7 @@ pub fn cell_composer(app: &mut App, buf: &mut Buffer) -> bool {
     let off = u16::from(!app.attachments.is_empty());
     let visible = usize::from(h.saturating_sub(2 + off)).clamp(1, rows.len().max(1));
     let first = row.saturating_sub(visible - 1);
-    let fill = if focused || app.drop_hover { SELECTED } else { SURFACE };
+    let fill = if focused || app.drop_hover { pal().selected } else { pal().surface };
     app.chip_hits.clear();
     if off == 1 {
         let mut x = 4u16;
@@ -1540,11 +1721,11 @@ pub fn cell_composer(app: &mut App, buf: &mut Buffer) -> bool {
         for (i, label) in labels.iter().enumerate() {
             let cw = width(label) as u16 + 4;
             if x + cw + 4 > w {
-                c.put(x, 0, &format!("+{} more", labels.len() - i), DIM, None, false);
+                c.put(x, 0, &format!("+{} more", labels.len() - i), pal().dim, None, false);
                 break;
             }
-            c.put(x, 0, &format!(" {label} "), INK, Some(SURFACE), false);
-            c.put(x + cw - 2, 0, "×", RED, Some(SURFACE), true);
+            c.put(x, 0, &format!(" {label} "), pal().ink, Some(pal().surface), false);
+            c.put(x + cw - 2, 0, "×", pal().red, Some(pal().surface), true);
             app.chip_hits.push([f32::from(x + cw - 2), 0.0, 2.0, 1.0]);
             x += cw + 1;
         }
@@ -1563,24 +1744,24 @@ pub fn cell_composer(app: &mut App, buf: &mut Buffer) -> bool {
         c.put(5 + inner, y, "▌", fill, None, false);
     }
     if text.is_empty() {
-        c.put(4, 1 + off, placeholder, DIM, Some(fill), false);
+        c.put(4, 1 + off, placeholder, pal().dim, Some(fill), false);
         if focused {
             let first_char = placeholder.chars().next().unwrap_or(' ').to_string();
-            c.put(4, 1 + off, &first_char, DARK, Some(ACCENT), false);
+            c.put(4, 1 + off, &first_char, pal().on_accent, Some(pal().accent), false);
         }
     } else {
         for (i, &(a, b)) in rows.iter().enumerate().skip(first).take(visible) {
             let y = 1 + off + (i - first) as u16;
-            c.put(4, y, &text[a..b], INK, Some(fill), false);
+            c.put(4, y, &text[a..b], pal().ink, Some(fill), false);
             if focused && i == row {
                 let col = width(&text[a..a + byte]) as u16;
                 let under = text[a + byte..b].chars().next().filter(|ch| *ch != '\n').unwrap_or(' ');
-                c.put(4 + col, y, &under.to_string(), DARK, Some(ACCENT), false);
+                c.put(4 + col, y, &under.to_string(), pal().on_accent, Some(pal().accent), false);
             }
         }
     }
     let ready = enabled && (!text.trim().is_empty() || off == 1);
-    let send = if !ready { DIM } else if sms { GREEN } else { ACCENT };
+    let send = if !ready { pal().dim } else if sms { pal().green } else { pal().accent };
     c.put(w.saturating_sub(4), 1 + off, "⏎", send, None, true);
     true
 }
@@ -1605,16 +1786,16 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
 fn status(app: &App) -> (&'static str, String) {
     if let Some(problem) = &app.problem {
         if !app.connected {
-            return (RED, format!("{} · {}", app.host, truncate(problem, 60)));
+            return (pal().red, format!("{} · {}", app.host, truncate(problem, 60)));
         }
-        return (YELLOW, format!("{} · reconnecting", app.host));
+        return (pal().yellow, format!("{} · reconnecting", app.host));
     }
     if !app.connected {
-        return (YELLOW, format!("{} · connecting", app.host));
+        return (pal().yellow, format!("{} · connecting", app.host));
     }
     let ago = app.last_sync.map(|t| t.elapsed().as_secs()).unwrap_or(0);
     let when = if ago < 5 { "synced just now".to_string() } else { format!("synced {ago}s ago") };
-    (GREEN, format!("{} · {when}", app.host))
+    (pal().green, format!("{} · {when}", app.host))
 }
 
 /// Linear mix of two #rrggbb colors.
@@ -1707,7 +1888,7 @@ impl Cells<'_> {
 }
 fn clear(buf: &mut Buffer, color: &str) {
     let area = buf.area;
-    let style = Style::default().bg(rgb(color)).fg(rgb(INK));
+    let style = Style::default().bg(rgb(color)).fg(rgb(pal().ink));
     buf.set_style(area, style);
     for y in area.y..area.y + area.height {
         for x in area.x..area.x + area.width {
@@ -1720,26 +1901,26 @@ fn clear(buf: &mut Buffer, color: &str) {
 }
 
 pub fn cell_chats(app: &mut App, buf: &mut Buffer) -> bool {
-    clear(buf, SIDEBAR);
+    clear(buf, pal().sidebar);
     let mut c = Cells { buf };
     let (w, h) = (c.w(), c.h());
     app.sidebar_px = [w, h];
-    let x = c.put(1, 0, "STAR", HIGH, None, true);
-    let x = c.put(x, 0, "/", ACCENT, None, true);
-    c.put(x, 0, "MESSAGES", HIGH, None, true);
-    let end = c.right(w.saturating_sub(1), 0, " + new", ACCENT, None, true);
+    let x = c.put(1, 0, "STAR", pal().high, None, true);
+    let x = c.put(x, 0, "/", pal().accent, None, true);
+    c.put(x, 0, "MESSAGES", pal().high, None, true);
+    let end = c.right(w.saturating_sub(1), 0, " + new", pal().accent, None, true);
     let unread = app.total_unread();
     if unread > 0 && w > 32 {
-        c.right(end.saturating_sub(1), 0, &format!("{unread} unread"), DIM, None, false);
+        c.right(end.saturating_sub(1), 0, &format!("{unread} unread"), pal().dim, None, false);
     }
     let search_on = app.searching && app.focused == "chats";
-    c.bg(1, 1, w.saturating_sub(2), if search_on { SELECTED } else { SURFACE });
+    c.bg(1, 1, w.saturating_sub(2), if search_on { pal().selected } else { pal().surface });
     let label = if app.query.is_empty() && !search_on { "⌕ Search".to_string() } else { format!("⌕ {}", app.query) };
-    let after = c.put(2, 1, &truncate(&label, w.saturating_sub(10) as usize), if app.query.is_empty() && !search_on { DIM } else { INK }, None, false);
+    let after = c.put(2, 1, &truncate(&label, w.saturating_sub(10) as usize), if app.query.is_empty() && !search_on { pal().dim } else { pal().ink }, None, false);
     if search_on {
-        c.put(after, 1, "▏", ACCENT, None, false);
+        c.put(after, 1, "▏", pal().accent, None, false);
     }
-    c.right(w.saturating_sub(2), 1, if search_on || !app.query.is_empty() { " esc " } else { " / " }, DIM, Some(LINE), false);
+    c.right(w.saturating_sub(2), 1, if search_on || !app.query.is_empty() { " esc " } else { " / " }, pal().dim, Some(pal().line), false);
 
     let rows = (h.saturating_sub(3) / 2).max(1) as usize;
     app.list_rows = rows;
@@ -1747,14 +1928,14 @@ pub fn cell_chats(app: &mut App, buf: &mut Buffer) -> bool {
         for i in 0..rows.min(12) {
             let y = 3 + i as u16 * 2;
             let a = [70, 55, 82, 48, 64, 76, 52, 60, 72, 44, 68, 58][i] as u16;
-            c.put(1, y, "●", SURFACE, None, false);
-            c.put(3, y, &"▬".repeat(((w.saturating_sub(8)) * a / 200) as usize), SURFACE, None, false);
-            c.put(3, y + 1, &"▬".repeat(((w.saturating_sub(8)) * a / 100) as usize), "#23232e", None, false);
+            c.put(1, y, "●", pal().surface, None, false);
+            c.put(3, y, &"▬".repeat(((w.saturating_sub(8)) * a / 200) as usize), pal().surface, None, false);
+            c.put(3, y + 1, &"▬".repeat(((w.saturating_sub(8)) * a / 100) as usize), pal().skeleton, None, false);
         }
         return true;
     }
     if app.visible.is_empty() {
-        c.center(4, "No matches", DIM);
+        c.center(4, "No matches", pal().dim);
         return true;
     }
     let selected = app.selected_index();
@@ -1764,92 +1945,92 @@ pub fn cell_chats(app: &mut App, buf: &mut Buffer) -> bool {
         let y = 3 + (row - top) as u16 * 2;
         let is_sel = Some(row) == selected;
         if is_sel {
-            c.bg(0, y, w, SELECTED);
-            c.bg(0, y + 1, w, SELECTED);
+            c.bg(0, y, w, pal().selected);
+            c.bg(0, y + 1, w, pal().selected);
             if app.focused == "chats" {
-                c.put(0, y, "▌", ACCENT, None, false);
-                c.put(0, y + 1, "▌", ACCENT, None, false);
+                c.put(0, y, "▌", pal().accent, None, false);
+                c.put(0, y + 1, "▌", pal().accent, None, false);
             }
         }
         let unread = app.unread(convo);
         c.put(1, y, "●", tone(convo.tone), None, false);
         let time = list_time(convo.date);
-        let time_x = c.right(w.saturating_sub(1), y, &time, if unread > 0 { ACCENT } else { DIM }, None, false);
+        let time_x = c.right(w.saturating_sub(1), y, &time, if unread > 0 { pal().accent } else { pal().dim }, None, false);
         let name_max = time_x.saturating_sub(4) as usize;
-        c.put(3, y, &truncate(&convo.title, name_max), HIGH, None, unread > 0 || is_sel);
+        c.put(3, y, &truncate(&convo.title, name_max), pal().high, None, unread > 0 || is_sel);
         let mut end = w.saturating_sub(1);
         if unread > 0 {
-            end = c.right(end, y + 1, &format!(" {} ", unread.min(99)), DARK, Some(ACCENT), true);
+            end = c.right(end, y + 1, &format!(" {} ", unread.min(99)), pal().on_accent, Some(pal().accent), true);
             end = end.saturating_sub(1);
         }
         if convo.is_sms() {
-            end = c.right(end, y + 1, if convo.service == "RCS" { "rcs" } else { "sms" }, GREEN, None, false);
+            end = c.right(end, y + 1, if convo.service == "RCS" { "rcs" } else { "sms" }, pal().green, None, false);
             end = end.saturating_sub(1);
         }
-        c.put(3, y + 1, &truncate(&convo.preview, end.saturating_sub(4) as usize), MUTED, None, false);
+        c.put(3, y + 1, &truncate(&convo.preview, end.saturating_sub(4) as usize), pal().muted, None, false);
     }
     true
 }
 
 pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
     app.hits.clear();
-    clear(buf, BG);
+    clear(buf, pal().bg);
     let mut c = Cells { buf };
     let (w, h) = (c.w(), c.h());
     if !app.connected {
         let y0 = (h / 2).saturating_sub(5);
         let x0 = w.saturating_sub(44) / 2;
-        let x = c.put(x0, y0, "Connecting to your Mac", HIGH, None, true);
+        let x = c.put(x0, y0, "Connecting to your Mac", pal().high, None, true);
         let host = if app.demo { "demo data".to_string() } else { format!("ssh {}", app.host) };
-        c.put(x + 2, y0, &host, DIM, None, false);
+        c.put(x + 2, y0, &host, pal().dim, None, false);
         for (i, (name, step)) in STEPS.iter().zip(&app.steps).enumerate() {
             let y = y0 + 2 + i as u16;
-            let (dot, color) = if step.done { ("●", GREEN) } else if step.active { ("◐", ACCENT) } else { ("○", DIM) };
+            let (dot, color) = if step.done { ("●", pal().green) } else if step.active { ("◐", pal().accent) } else { ("○", pal().dim) };
             c.put(x0, y, dot, color, None, false);
-            c.put(x0 + 2, y, name, if step.done || step.active { INK } else { DIM }, None, false);
-            c.right(x0 + 44, y, &step.detail, DIM, None, false);
+            c.put(x0 + 2, y, name, if step.done || step.active { pal().ink } else { pal().dim }, None, false);
+            c.right(x0 + 44, y, &step.detail, pal().dim, None, false);
         }
         if let Some(problem) = &app.problem {
-            c.put(x0, y0 + 7, &truncate(problem, 60), RED, None, false);
+            c.put(x0, y0 + 7, &truncate(problem, 60), pal().red, None, false);
         }
         return true;
     }
     if app.new_mode {
         let sugg = app.suggestions();
         if let Some((name, handle)) = &app.recipient {
-            c.put(2, 1, &format!("To {name} · {}", model::pretty_handle(handle)), HIGH, None, true);
-            c.put(2, 2, "Write your message below and press Enter to send.", DIM, None, false);
+            c.put(2, 1, &format!("To {name} · {}", model::pretty_handle(handle)), pal().high, None, true);
+            c.put(2, 2, "Write your message below and press Enter to send.", pal().dim, None, false);
         } else {
             if !sugg.is_empty() {
-                c.put(2, 1, "CONTACTS", DIM, None, true);
+                c.put(2, 1, "CONTACTS", pal().dim, None, true);
             }
             for (i, (name, handle)) in sugg.iter().enumerate() {
                 let y = 2 + i as u16;
                 if i == app.sugg_sel {
-                    c.bg(1, y, w.saturating_sub(2), SURFACE);
+                    c.bg(1, y, w.saturating_sub(2), pal().surface);
                 }
                 let t = model::tone_for(&format!("h:{}", model::handle_key(handle)));
                 c.put(2, y, "●", tone(t), None, false);
-                c.put(4, y, &truncate(name, 24), HIGH, None, i == app.sugg_sel);
-                c.put(30, y, &model::pretty_handle(handle), MUTED, None, false);
+                c.put(4, y, &truncate(name, 24), pal().high, None, i == app.sugg_sel);
+                c.put(30, y, &model::pretty_handle(handle), pal().muted, None, false);
             }
             let hint = if sugg.is_empty() {
                 "Type a name, number or email · Enter to pick · Esc to cancel"
             } else {
                 "↑↓ choose · Enter pick · Esc cancel"
             };
-            c.center(h / 2 + 2, hint, DIM);
+            c.center(h / 2 + 2, hint, pal().dim);
         }
         return true;
     }
     let Some(convo) = app.open_convo().cloned() else {
-        c.center(h / 2, "Select a conversation", DIM);
+        c.center(h / 2, "Select a conversation", pal().dim);
         return true;
     };
     let x = c.put(1, 0, "●", tone(convo.tone), None, false);
-    let x = c.put(x + 1, 0, &truncate(&convo.title, (w / 2) as usize), HIGH, None, true);
-    c.put(x + 2, 0, &truncate(&convo.subtitle, w.saturating_sub(x + 4) as usize), DIM, None, false);
-    c.put(0, 1, &"─".repeat(w as usize), SURFACE, None, false);
+    let x = c.put(x + 1, 0, &truncate(&convo.title, (w / 2) as usize), pal().high, None, true);
+    c.put(x + 2, 0, &truncate(&convo.subtitle, w.saturating_sub(x + 4) as usize), pal().dim, None, false);
+    c.put(0, 1, &"─".repeat(w as usize), pal().surface, None, false);
 
     let blocks = blocks(app);
     let max_bubble = ((u32::from(w.saturating_sub(4)) * 64 / 100) as u16).max(16);
@@ -1895,20 +2076,20 @@ pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
                     let label = format!(" {day} {at} ");
                     let lw = width(&label) as u16;
                     let side = w.saturating_sub(lw + 4) / 2;
-                    c.put(2, row, &"─".repeat(side as usize), SURFACE, None, false);
-                    c.put(2 + side, row, &label, DIM, None, false);
-                    c.put(2 + side + lw, row, &"─".repeat(w.saturating_sub(4 + side + lw) as usize), SURFACE, None, false);
+                    c.put(2, row, &"─".repeat(side as usize), pal().surface, None, false);
+                    c.put(2 + side, row, &label, pal().dim, None, false);
+                    c.put(2 + side + lw, row, &"─".repeat(w.saturating_sub(4 + side + lw) as usize), pal().surface, None, false);
                 }
-                Block::Event(_) => c.center(row, &truncate(line, w.saturating_sub(4) as usize), DIM),
+                Block::Event(_) => c.center(row, &truncate(line, w.saturating_sub(4) as usize), pal().dim),
                 Block::Name(_, t) => {
                     c.put(5, row, line, tone(*t), None, false);
                 }
                 Block::Bubble { mine, sms, reactions, avatar, indent, faded, .. } => {
                     let bw = pl.lines.iter().map(|l| width(l)).max().unwrap_or(0) as u16 + 2;
                     let bx = if *mine { w.saturating_sub(bw + 4) } else { 2 + if *indent { 3 } else { 0 } };
-                    let bg = if *mine { if *sms { GREEN } else { ACCENT } } else { SURFACE };
-                    let bg = if *faded { mix(bg, BG, 0.45) } else { bg.to_string() };
-                    let ink = if *mine { DARK } else { INK };
+                    let bg = if *mine { if *sms { pal().green } else { pal().accent } } else { pal().surface };
+                    let bg = if *faded { mix(bg, pal().bg, 0.45) } else { bg.to_string() };
+                    let ink = if *mine { pal().on_accent } else { pal().ink };
                     c.put(bx, row, "▐", &bg, None, false);
                     c.bg(bx + 1, row, bw, &bg);
                     c.put(bx + 2, row, line, ink, None, false);
@@ -1916,9 +2097,9 @@ pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
                     if i == 0 && !reactions.is_empty() {
                         let label = reactions.iter().rev().take(3).map(|(e, _)| e.as_str()).collect::<String>();
                         if *mine {
-                            c.right(bx.saturating_sub(1), row, &label, PINK, None, true);
+                            c.right(bx.saturating_sub(1), row, &label, pal().pink, None, true);
                         } else {
-                            c.put(bx + bw + 3, row, &label, PINK, None, true);
+                            c.put(bx + bw + 3, row, &label, pal().pink, None, true);
                         }
                     }
                     if i + 1 == pl.lines.len() {
@@ -1936,10 +2117,10 @@ pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
                     if *image && *id > 0 {
                         app.hits.push((*id, *video, [f32::from(ax), f32::from(row), f32::from(lw + 2), 1.0]));
                     }
-                    c.put(ax, row, "▐", SURFACE, None, false);
-                    c.bg(ax + 1, row, lw, SURFACE);
-                    c.put(ax + 2, row, &label, MUTED, None, false);
-                    c.put(ax + 1 + lw, row, "▌", SURFACE, None, false);
+                    c.put(ax, row, "▐", pal().surface, None, false);
+                    c.bg(ax + 1, row, lw, pal().surface);
+                    c.put(ax + 2, row, &label, pal().muted, None, false);
+                    c.put(ax + 1 + lw, row, "▌", pal().surface, None, false);
                 }
                 Block::Note(_, right, color) => {
                     if *right {
@@ -1952,25 +2133,25 @@ pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
         }
     }
     if app.scroll > 0 {
-        c.right(w.saturating_sub(2), h.saturating_sub(1), " ↓ newest · End ", INK, Some(SELECTED), false);
+        c.right(w.saturating_sub(2), h.saturating_sub(1), " ↓ newest · End ", pal().ink, Some(pal().selected), false);
     }
     true
 }
 
 pub fn cell_footer(app: &mut App, buf: &mut Buffer) -> bool {
-    clear(buf, BG);
+    clear(buf, pal().bg);
     let mut c = Cells { buf };
     let w = c.w();
     let mut x = 0;
     for (key, label) in hints(app) {
-        x = c.put(x, 0, &format!(" {key} "), DARK, Some(ACCENT), true);
-        x = c.put(x, 0, &format!(" {label}  "), INK, None, false);
+        x = c.put(x, 0, &format!(" {key} "), pal().on_accent, Some(pal().accent), true);
+        x = c.put(x, 0, &format!(" {label}  "), pal().ink, None, false);
     }
     let (dot, status) = status(app);
-    let sx = c.right(w.saturating_sub(1), 0, &status, DIM, None, false);
+    let sx = c.right(w.saturating_sub(1), 0, &status, pal().dim, None, false);
     c.put(sx.saturating_sub(2), 0, "●", dot, None, false);
     if !app.status.is_empty() && sx > x + 4 {
-        c.right(sx.saturating_sub(4), 0, &truncate(&app.status, (sx - x - 4) as usize), INK, None, false);
+        c.right(sx.saturating_sub(4), 0, &truncate(&app.status, (sx - x - 4) as usize), pal().ink, None, false);
     }
     true
 }

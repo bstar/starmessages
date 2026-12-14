@@ -27,6 +27,7 @@ const USAGE: &str = "starmessages [--host HOST] [--demo] [--cells]
   --host HOST   ssh destination for the Mac (default: mac)
   --demo        fictional conversations, no SSH
   --cells       start in terminal cells instead of graphics
+  --theme T     light, dark or kanagawa for snapshots (alt+t switches)
   --check       test the Mac connection and queries (prints counts only)
   --snapshot WxH OUT.png   render the demo to an image (graphics)
   --cells-snapshot WxH     print the demo as terminal cells
@@ -66,6 +67,9 @@ impl Content for App {
 impl Application for App {
     fn effects(&mut self) -> Vec<starcore::terminal_graphics::protocol::ServerMessage> {
         self.take_effects()
+    }
+    fn theme(&self) -> Option<Theme> {
+        look_theme(self.look).ok()
     }
     fn input(&mut self, input: starcore::terminal_graphics::protocol::Input) -> bool {
         use starcore::terminal_graphics::protocol::Input;
@@ -158,13 +162,32 @@ impl Application for App {
     }
 }
 
+/// CORE's chrome (fields, help, the frame) in the app's look.
 fn theme() -> Result<Theme> {
-    let builtin = BUILTINS
-        .iter()
-        .find(|b| b.id == "kanagawa")
-        .unwrap_or(&BUILTINS[0]);
+    look_theme(draw::look())
+}
+fn look_theme(look: draw::Look) -> Result<Theme> {
+    use starcore::theme::color::Rgb;
+    let base = match look {
+        draw::Look::Light => "catppuccin-latte",
+        draw::Look::Dark => "one-dark",
+        draw::Look::Kanagawa => "kanagawa",
+    };
+    let builtin = BUILTINS.iter().find(|b| b.id == base).unwrap_or(&BUILTINS[0]);
     let mut theme = Theme::resolve(&ThemeFile::parse(builtin.toml)?);
-    // Match the drawn surfaces so CORE chrome (fields, help) sits in the design.
+    // Match the drawn surfaces so CORE chrome sits in the design.
+    let p = look.palette();
+    let hex = |s: &str| Rgb::parse_hex(s).map_err(anyhow::Error::msg);
+    if look != draw::Look::Kanagawa {
+        theme.bg = hex(p.bg)?;
+        theme.fg = hex(p.ink)?;
+        theme.dim = hex(p.dim)?;
+        theme.accent = hex(p.accent)?;
+        theme.border = hex(p.line)?;
+        theme.divider = hex(p.line)?;
+        theme.panel_bg = hex(p.surface)?;
+        theme.panel_fg = hex(p.ink)?;
+    }
     let bg = theme.bg;
     theme.status_bg = bg;
     theme.row_bg = bg;
@@ -181,6 +204,7 @@ struct Args {
     expand: bool,
     compose: Option<String>,
     check: bool,
+    look: Option<draw::Look>,
 }
 
 fn args() -> Result<Args> {
@@ -194,6 +218,7 @@ fn args() -> Result<Args> {
         expand: false,
         compose: None,
         check: false,
+        look: None,
     };
     let mut it = std::env::args().skip(1);
     let size = |s: Option<String>| -> Result<(u16, u16)> {
@@ -212,6 +237,10 @@ fn args() -> Result<Args> {
             "--expand" => out.expand = true,
             "--compose" => out.compose = it.next(),
             "--check" => out.check = true,
+            "--theme" => {
+                let name = it.next().context("--theme needs light, dark or kanagawa")?;
+                out.look = Some(draw::Look::parse(&name).context("--theme is light, dark or kanagawa")?);
+            }
             "--snapshot" => {
                 let (w, h) = size(it.next())?;
                 out.snapshot = Some((w, h, Some(it.next().context("--snapshot needs OUT.png")?)));
@@ -370,6 +399,9 @@ fn main() -> Result<()> {
         return graphical(&paths, false);
     }
     let args = args()?;
+    if let Some(look) = args.look {
+        draw::set_look(look);
+    }
     if args.check {
         return check(&args.host.unwrap_or_else(|| "mac".into()));
     }

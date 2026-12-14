@@ -167,6 +167,8 @@ pub struct App {
     local_media: bool,
     media_out: Vec<starcore::terminal_graphics::protocol::ServerMessage>,
     pub sidebar_cols: u16,
+    /// Light, dark or Kanagawa, kept between runs.
+    pub look: crate::draw::Look,
     /// The conversation list's placement (x, y, width, height) and the whole
     /// frame's width, in the frame's own units (pixels or cells).
     pub chats_area: Option<[u16; 4]>,
@@ -283,6 +285,11 @@ impl App {
             local_media: false,
             media_out: vec![],
             sidebar_cols: if demo { SIDEBAR_DEFAULT } else { load_sidebar() },
+            look: {
+                let look = if demo { crate::draw::look() } else { load_look() };
+                crate::draw::set_look(look);
+                look
+            },
             chats_area: None,
             thread_left: 0,
             frame_width: 0,
@@ -655,6 +662,23 @@ impl App {
             }
             _ => false,
         }
+    }
+    /// Draw in `look` and remember it.
+    pub fn set_look(&mut self, look: crate::draw::Look) {
+        self.look = look;
+        crate::draw::set_look(look);
+        if !self.demo {
+            if let Some(path) = look_path() {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).ok();
+                }
+                std::fs::write(path, look.name()).ok();
+            }
+        }
+        // Skins carry the pane colour at their corners.
+        self.skins.clear();
+        self.face_skins.clear();
+        self.touch();
     }
     fn resize_sidebar(&mut self, delta: i32) {
         let cols = (i32::from(self.sidebar_cols) + delta).clamp(i32::from(SIDEBAR_MIN), 120) as u16;
@@ -1278,6 +1302,7 @@ impl App {
             Command::new("wider", "Widen the conversation list"),
             Command::new("narrower", "Narrow the conversation list"),
             Command::new("open-media", "Open the latest photo or video"),
+            Command::new("theme", "Switch theme: light, dark, Kanagawa").shortcut("alt+t"),
         ]);
         commands
     }
@@ -1307,6 +1332,10 @@ impl App {
                 }
                 "wider" => self.resize_sidebar(4),
                 "narrower" => self.resize_sidebar(-4),
+                "theme" => {
+                    self.set_look(self.look.next());
+                    self.status = format!("{} theme", self.look.label());
+                }
                 "open-media" => {
                     if let Some(last) = self.shots().last() {
                         self.expand(last.id);
@@ -1654,6 +1683,15 @@ impl App {
     }
 }
 
+fn look_path() -> Option<PathBuf> {
+    seen_path().map(|p| p.with_file_name("theme"))
+}
+fn load_look() -> crate::draw::Look {
+    look_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| crate::draw::Look::parse(&s))
+        .unwrap_or_default()
+}
 fn sidebar_path() -> Option<PathBuf> {
     seen_path().map(|p| p.with_file_name("sidebar"))
 }

@@ -13,6 +13,9 @@ runs in terminal cells and hands videos to mpv.
   paste pictures and copied files (Kitty 0.44.1+ paste events), over SSH too.
 - Tapbacks and emoji reactions with the same mouse controls as Messages
   (needs Accessibility on the Mac, see below).
+- Select text in a bubble to copy it, and click links to open them.
+- Light, dark and Kanagawa looks: alt+t switches between them and the choice
+  is remembered. `--theme light|dark|kanagawa` picks one for a single run.
 
 ## Setup
 
