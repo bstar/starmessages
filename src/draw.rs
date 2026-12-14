@@ -3,6 +3,7 @@
 //! the same structure into the slot's buffer.
 use starcore::terminal_graphics::text::ui_sans_width;
 use crate::app::{App, FullImg, Img, Skin, SkinBudget};
+use crate::glyph::Glyph;
 use crate::edit;
 use starcore::image::RgbaImage;
 use crate::model::{self, Body, Convo, Message};
@@ -651,6 +652,32 @@ impl Paint {
             }
         }
     }
+    /// A curved shape from `glyph`, tinted `color`, in the logical box given.
+    /// Left out when any of it would fall off the surface or above `clip_top`.
+    #[allow(clippy::too_many_arguments)]
+    fn glyph(&mut self, budget: &mut SkinBudget, g: Glyph, x: f32, y: f32, w: f32, h: f32, color: &str, clip_top: f32) {
+        let k = self.k;
+        let (x0, y0) = ((x * k).round(), (y * k).round());
+        let (x1, y1) = (((x + w) * k).round(), ((y + h) * k).round());
+        if x0 < 0.0 || y0 < (clip_top * k).floor() || x1 > f32::from(self.s.width) || y1 > f32::from(self.s.height) || x1 - x0 < 2.0 || y1 - y0 < 2.0 || !self.room() {
+            return;
+        }
+        let (pw, ph) = ((x1 - x0) as u16, (y1 - y0) as u16);
+        let Some(skin) = crate::glyph::skin(g, pw, ph) else {
+            return;
+        };
+        if !budget.admit(skin) {
+            return;
+        }
+        self.s.assets.insert(skin.asset.clone(), Some(skin.png.clone()));
+        self.s.nodes.push(Primitive::Sprite {
+            rect: PixelRect::new(x0 as u16, y0 as u16, pw, ph),
+            asset: skin.asset.clone(),
+            source: PixelRect::new(0, 0, pw, ph),
+            insets: None,
+            tint: Some(color.into()),
+        });
+    }
     fn circle(&mut self, x: f32, y: f32, d: f32, color: &str) {
         self.fill(x, y, d, d, color, d / 2.0);
     }
@@ -815,8 +842,7 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     if search_on {
         p.border(sx, sy, sw, sh, pal().accent, 8.0);
     }
-    p.border(sx + 10.0, sy + 8.0, 10.0, 10.0, pal().dim, 5.0);
-    p.fill(sx + 18.5, sy + 17.0, 4.0, 2.0, pal().dim, 1.0);
+    p.glyph(&mut app.budget, Glyph::Search, sx + 9.0, sy + 8.0, 14.0, 14.0, pal().dim, 0.0);
     let label = if app.query.is_empty() && !search_on {
         "Search".to_string()
     } else {
@@ -829,7 +855,7 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         let cx = sx + 28.0 + p.tw(&shown, 13.0) + 1.0;
         p.fill(cx, sy + 6.0, 2.0, 18.0, pal().accent, 0.0);
     }
-    compose_icon(&mut p, w - COMPOSE_W + 15.0, sy + 6.0, pal().dim);
+    p.glyph(&mut app.budget, Glyph::Compose, w - COMPOSE_W + 14.5, sy + 5.5, 19.0, 19.0, pal().dim, 0.0);
 
     // Conversations.
     let rows = (((h - LIST_TOP) / ROW_H).floor().max(1.0)) as usize;
@@ -897,17 +923,6 @@ pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         }
     }
     with_grip(p)
-}
-
-/// A square with a pencil across its corner, 18 logical pixels wide.
-fn compose_icon(p: &mut Paint, x: f32, y: f32, color: &str) {
-    p.border(x, y + 2.0, 15.0, 15.0, color, 3.0);
-    // Clear the corner the pencil crosses, then draw the pencil.
-    p.fill(x + 8.0, y + 1.0, 9.0, 8.0, pal().sidebar, 0.0);
-    for i in 0..9 {
-        let f = i as f32;
-        p.fill(x + 7.0 + f, y + 10.0 - f, 2.6, 2.6, color, 1.0);
-    }
 }
 
 /// How far the list's drag handle reaches into the list and into the pane
@@ -1039,7 +1054,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     }
                     p.fill(bx, top, bw, pl.h, &bg, 18.0);
                     if *last {
-                        tail(&mut p, bx, bw, top, top + pl.h, &bg, *mine);
+                        let tx = if *mine { bx + bw - 13.0 } else { bx - 7.0 };
+                        p.glyph(&mut app.budget, Glyph::Tail { mine: *mine }, tx, top + pl.h - 20.0, 20.0, 20.0, &bg, area_top);
                     }
                     let hit = crate::select::TextHit {
                         guid: guid.clone(),
@@ -1075,8 +1091,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                         }
                     }
                     app.texts.push(hit);
-                    if !reactions.is_empty() && top - 11.0 >= area_top {
-                        reaction_pill(&mut p, reactions, bx, bw, top, *mine);
+                    if !reactions.is_empty() && top - 12.0 >= area_top {
+                        reaction_pill(&mut p, &mut app.budget, reactions, bx, bw, top, *mine);
                     }
                     if let Some((initials, t, handle)) = avatar {
                         if !face(&mut p, app, handle, pad, top + pl.h - 22.0, 22.0, area_top) {
@@ -1264,31 +1280,26 @@ fn draw_files(p: &mut Paint, app: &mut App, w: f32, h: f32) {
     p.text(cx + pad, fy + 6.0, kx - cx - pad - 10.0, 18.0, &note, note_color, 12.0, false);
 }
 
-/// The tail on the last bubble of a run: a horn at the bottom corner facing
-/// the sender, cut from a square by a rounded block of the pane's colour.
-fn tail(p: &mut Paint, bx: f32, bw: f32, top: f32, bottom: f32, color: &str, mine: bool) {
-    let mask_top = (bottom - 34.0).max(top);
-    if mine {
-        let r = bx + bw;
-        p.fill(r - 16.0, bottom - 18.0, 23.0, 18.0, color, 3.0);
-        p.fill(r + 0.5, mask_top, 20.0, bottom - 1.5 - mask_top, pal().bg, 10.0);
-    } else {
-        p.fill(bx - 7.0, bottom - 18.0, 23.0, 18.0, color, 3.0);
-        p.fill(bx - 20.5, mask_top, 20.0, bottom - 1.5 - mask_top, pal().bg, 10.0);
-    }
-}
-
 /// The conversation header, painted last on an opaque band so bubbles
 /// Reactions sit on the bubble's top corner, blue when one is mine.
-fn reaction_pill(p: &mut Paint, reactions: &[(String, bool)], bx: f32, bw: f32, top: f32, mine: bool) {
+fn reaction_pill(p: &mut Paint, budget: &mut SkinBudget, reactions: &[(String, bool)], bx: f32, bw: f32, top: f32, mine: bool) {
+    // Messages' badge: a 26-wide disc ringed in the pane's colour, over the
+    // bubble's top corner away from the sender; several widen it to a pill.
     let shown: Vec<&str> = reactions.iter().rev().take(3).map(|(e, _)| e.as_str()).collect();
-    let label = shown.join("");
-    let rw = (shown.len() as f32 * 17.0 + 12.0).max(28.0);
-    let rx = if mine { bx - 12.0 } else { bx + bw - rw + 12.0 };
-    let tint = if reactions.iter().any(|(_, m)| *m) { pal().accent } else { pal().surface };
-    p.fill(rx - 2.0, top - 15.0, rw + 4.0, 28.0, pal().bg, 14.0);
-    p.fill(rx, top - 13.0, rw, 24.0, tint, 12.0);
-    p.centered(rx, top - 11.0, rw, 20.0, &label, pal().ink, 13.0, false);
+    let d = 26.0;
+    let rw = (shown.len() as f32 * 17.0 + 9.0).max(d);
+    let rx = if mine { bx - 12.0 } else { bx + bw - rw + 14.0 };
+    let ry = top - 12.0;
+    let my = reactions.iter().any(|(_, m)| *m);
+    let (tint, ink) = if my { (pal().accent, pal().on_accent) } else { (pal().surface, pal().dim) };
+    p.fill(rx - 2.0, ry - 2.0, rw + 4.0, d + 4.0, pal().bg, d / 2.0 + 2.0);
+    p.fill(rx, ry, rw, d, tint, d / 2.0);
+    let hearts = shown.iter().all(|e| e.trim_end_matches('\u{fe0f}') == "❤");
+    if hearts && shown.len() == 1 {
+        p.glyph(budget, Glyph::Heart, rx + 6.5, ry + 6.5, 13.0, 13.0, ink, 0.0);
+    } else {
+        p.centered(rx, ry + 3.0, rw, 20.0, &shown.join(""), pal().ink, 13.0, false);
+    }
 }
 
 /// The tapback bar over (or, near the top, under) a bubble, and the menu a
@@ -1773,13 +1784,12 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     if open {
         p.circle(ex + 3.0, mid - 14.0, 28.0, pal().selected);
     }
-    p.centered(ex, mid - 11.0, ew, 22.0, "🙂", pal().ink, 15.0, false);
+    p.glyph(&mut app.budget, Glyph::Smiley, ex + (ew - 18.0) / 2.0, mid - 9.0, 18.0, 18.0, pal().dim, 0.0);
     p.cursor(ex, 0.0, ew, h, Cursor::Pointer);
     // +: choose files to send (STAR/FOLD lists the folders).
     let py = fy + fh - (fh / 2.0).min(17.0) - PLUS_D / 2.0;
     p.circle(COMPOSER_PAD, py, PLUS_D, pal().line);
-    p.fill(COMPOSER_PAD + 8.0, py + 14.0, 14.0, 2.0, pal().dim, 1.0);
-    p.fill(COMPOSER_PAD + 14.0, py + 8.0, 2.0, 14.0, pal().dim, 1.0);
+    p.glyph(&mut app.budget, Glyph::Plus, COMPOSER_PAD + 7.0, py + 7.0, 16.0, 16.0, pal().dim, 0.0);
     p.cursor(0.0, 0.0, PLUS_RIGHT, h, if enabled { Cursor::Pointer } else { Cursor::Default });
     p.cursor(0.0, 0.0, GRIP_OUT, h, Cursor::ColumnResize);
     p.finish()

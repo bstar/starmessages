@@ -5,6 +5,7 @@ mod demo;
 mod draw;
 mod edit;
 mod files;
+mod glyph;
 mod mac;
 mod model;
 mod react;
