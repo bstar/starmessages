@@ -78,6 +78,8 @@ pub enum FullImg {
 pub struct Shot {
     pub id: i64,
     pub video: bool,
+    /// A link's video: `id` is its preview picture, the video comes from here.
+    pub link: Option<String>,
     pub name: String,
     pub from: String,
     pub date: i64,
@@ -136,6 +138,9 @@ pub struct App {
     /// Bubble text and links as drawn, and the text selected in one bubble.
     pub texts: Vec<crate::select::TextHit>,
     pub link_hits: Vec<(String, [f32; 4], String)>,
+    /// Link preview cards as drawn: message guid, rect, URL, and the
+    /// preview picture when the link has a video to play.
+    pub cards: Vec<(String, [f32; 4], String, Option<i64>)>,
     pub selection: Option<crate::select::Selection>,
     /// Links opened in this computer's browser, when the terminal can.
     pub browser: starcore::terminal_graphics::frontend_actions::Requests,
@@ -268,6 +273,7 @@ impl App {
             bubbles: vec![],
             texts: vec![],
             link_hits: vec![],
+            cards: vec![],
             selection: None,
             browser: Default::default(),
             tapbar: None,
@@ -412,10 +418,21 @@ impl App {
                     .map(move |a| Shot {
                         id: a.id,
                         video: a.is_video(),
+                        link: None,
                         name: a.name.clone(),
                         from: if m.from_me { String::new() } else { m.sender.clone() },
                         date: m.date,
                     })
+                    .chain(m.link.iter().filter(|l| l.video).filter_map(move |l| {
+                        Some(Shot {
+                            id: l.image?,
+                            video: true,
+                            link: Some(l.url.clone()),
+                            name: if l.title.is_empty() { l.site.clone() } else { l.title.clone() },
+                            from: if m.from_me { String::new() } else { m.sender.clone() },
+                            date: m.date,
+                        })
+                    }))
             })
             .collect()
     }
@@ -442,12 +459,16 @@ impl App {
                 self.full.retain(|_, f| matches!(f, FullImg::Loading));
             }
             self.full.insert(shot.id, FullImg::Loading);
-            self.media.send(Media::Full { id: shot.id, video: shot.video }).ok();
+            // A link's picture is a still, whatever it previews.
+            self.media.send(Media::Full { id: shot.id, video: shot.video && shot.link.is_none() }).ok();
         }
     }
     fn play(&mut self, shot: &Shot) {
         self.status = if shot.video { "Opening video in mpv…" } else { "Opening photo in mpv…" }.into();
-        self.media.send(Media::Play { id: shot.id, video: shot.video }).ok();
+        match &shot.link {
+            Some(url) => self.media.send(Media::PlayLink { url: url.clone() }).ok(),
+            None => self.media.send(Media::Play { id: shot.id, video: shot.video }).ok(),
+        };
         self.touch();
     }
     pub fn close_viewer(&mut self) {
@@ -488,7 +509,10 @@ impl App {
                 self.stop_video();
                 self.video_wanted = Some(shot.id);
                 self.status = "Preparing video…".into();
-                self.media.send(Media::Video { id: shot.id }).ok();
+                match shot.link {
+                    Some(url) => self.media.send(Media::LinkVideo { id: shot.id, url }).ok(),
+                    None => self.media.send(Media::Video { id: shot.id }).ok(),
+                };
             }
         }
         self.touch();
@@ -596,6 +620,13 @@ impl App {
             .map(|h| h.0);
         if let Some(id) = hit {
             self.expand(id);
+            return;
+        }
+        let card = self.cards.iter().find(|(_, [hx, hy, hw, hh], ..)| px >= *hx && px < hx + hw && py >= *hy && py < hy + hh);
+        match card.map(|c| (c.2.clone(), c.3)) {
+            Some((_, Some(id))) => self.expand(id),
+            Some((url, None)) => self.open_link(&url),
+            None => {}
         }
     }
 
@@ -775,6 +806,8 @@ impl App {
                 failed: p.failed,
                 edited: false,
                 pending: !p.failed,
+                link: None,
+                reply: None,
             })
             .collect()
     }
@@ -2020,7 +2053,7 @@ pub(crate) mod tests {
     #[test]
     fn videos_play_in_the_viewer_when_the_frontend_can_decode_them() {
         use starcore::terminal_graphics::protocol::ServerMessage;
-        let shot = Shot { id: 7, video: true, name: "clip.mov".into(), from: String::new(), date: 0 };
+        let shot = Shot { id: 7, video: true, link: None, name: "clip.mov".into(), from: String::new(), date: 0 };
         let mut app = demo();
         app.graphical = true;
         app.viewer = Some(Viewer { items: vec![shot.clone()], index: 0 });

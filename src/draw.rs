@@ -386,6 +386,24 @@ enum Block {
         size: (f32, f32),
     },
     Note(String, bool, &'static str),
+    /// A link preview card. Its reactions show on it when the link is the
+    /// whole message and so has no bubble of its own.
+    Link {
+        guid: String,
+        link: model::LinkPreview,
+        mine: bool,
+        indent: bool,
+        reactions: Vec<(String, bool)>,
+        /// The picture's logical size inside the card.
+        size: (f32, f32),
+    },
+    /// What a reply answers, faint above it.
+    Quote {
+        who: String,
+        text: String,
+        mine: bool,
+        indent: bool,
+    },
 }
 
 fn blocks(app: &App) -> Vec<Block> {
@@ -422,6 +440,15 @@ fn blocks(app: &App) -> Vec<Block> {
         let last = next.is_none_or(|n| !same(m, n) || n.date - m.date > 300 || n.date - m.date > 3600);
         let mine = m.from_me;
         let indent = group && !mine;
+        if let Some(r) = &m.reply {
+            let text = if r.text.is_empty() { "a message".to_string() } else { r.text.replace(['\n', '\r'], " ") };
+            out.push(Block::Quote {
+                who: if r.who.is_empty() { String::new() } else { r.who.clone() },
+                text,
+                mine,
+                indent,
+            });
+        }
         if first && indent {
             out.push(Block::Name(
                 app.contacts.first_name(&m.sender),
@@ -440,15 +467,9 @@ fn blocks(app: &App) -> Vec<Block> {
             });
         }
         let text = m.text().trim();
-        if !text.is_empty() {
-            let avatar = (indent && last).then(|| {
-                let name = app.contacts.display(&m.sender);
-                (
-                    model::initials(&name),
-                    model::tone_for(&format!("h:{}", model::handle_key(&m.sender))),
-                    m.sender.clone(),
-                )
-            });
+        // A link on its own is shown by its card alone, as in Messages.
+        let only_link = m.link.as_ref().is_some_and(|l| same_url(text, &l.url));
+        let shown_reactions = || {
             let mut reactions: Vec<(String, bool)> = m
                 .reactions
                 .iter()
@@ -458,6 +479,18 @@ fn blocks(app: &App) -> Vec<Block> {
             if let Some(Some(r)) = app.my_reacts.get(&m.guid) {
                 reactions.push((r.shown().to_string(), true));
             }
+            reactions
+        };
+        if !text.is_empty() && !only_link {
+            let avatar = (indent && last).then(|| {
+                let name = app.contacts.display(&m.sender);
+                (
+                    model::initials(&name),
+                    model::tone_for(&format!("h:{}", model::handle_key(&m.sender))),
+                    m.sender.clone(),
+                )
+            });
+            let reactions = shown_reactions();
             out.push(Block::Bubble {
                 guid: m.guid.clone(),
                 text: text.to_string(),
@@ -470,6 +503,21 @@ fn blocks(app: &App) -> Vec<Block> {
                 indent,
                 faded: m.pending,
             });
+        }
+        if let Some(link) = &m.link {
+            out.push(Block::Link {
+                guid: m.guid.clone(),
+                link: link.clone(),
+                mine,
+                indent,
+                reactions: if only_link || text.is_empty() { shown_reactions() } else { vec![] },
+                size: card_picture(app, link.image),
+            });
+        }
+        let replies = messages.iter().filter(|r| r.reply.as_ref().is_some_and(|o| o.guid == m.guid)).count();
+        if replies > 0 {
+            let label = if replies == 1 { "1 Reply".to_string() } else { format!("{replies} Replies") };
+            out.push(Block::Note(label, mine, pal().accent));
         }
         if m.edited {
             out.push(Block::Note("Edited".into(), mine, pal().dim));
@@ -491,6 +539,31 @@ fn blocks(app: &App) -> Vec<Block> {
     }
     out
 }
+/// The same link, give or take a trailing slash.
+fn same_url(text: &str, url: &str) -> bool {
+    let t = text.trim().trim_end_matches('/');
+    !t.is_empty() && t == url.trim().trim_end_matches('/')
+}
+
+/// Width of a link card.
+pub const CARD_W: f32 = 264.0;
+/// Height of a link card's title and site.
+const CARD_FOOT: f32 = 50.0;
+
+/// A link picture's size in a card: the card's width, its own shape, but
+/// neither a sliver nor a tower. None without a picture.
+fn card_picture(app: &App, image: Option<i64>) -> (f32, f32) {
+    let Some(id) = image else {
+        return (CARD_W, 0.0);
+    };
+    let h = match app.images.get(&id) {
+        Some(Img::Ready(img)) => CARD_W * img.height() as f32 / img.width().max(1) as f32,
+        Some(Img::Failed(_)) => 0.0,
+        _ => CARD_W * 0.52,
+    };
+    (CARD_W, if h == 0.0 { 0.0 } else { h.clamp(96.0, 220.0) })
+}
+
 /// Photos keep their shape inside a 240 × 220 box; until one arrives the
 /// approved 220 × 132 card holds its place.
 fn photo_size(app: &App, id: i64) -> (f32, f32) {
@@ -506,6 +579,10 @@ fn photo_size(app: &App, id: i64) -> (f32, f32) {
 
 /// Resize, round the corners and encode a preview as a CORE skin asset.
 fn make_skin(img: &RgbaImage, w: u32, h: u32, radius: f32) -> Option<Skin> {
+    make_skin_corners(img, w, h, radius, true)
+}
+/// As `make_skin`, with the bottom corners square when `bottom` is false.
+fn make_skin_corners(img: &RgbaImage, w: u32, h: u32, radius: f32, bottom: bool) -> Option<Skin> {
     use starcore::image::imageops::{resize, FilterType};
     let mut scale = 1.0_f32;
     loop {
@@ -515,7 +592,7 @@ fn make_skin(img: &RgbaImage, w: u32, h: u32, radius: f32) -> Option<Skin> {
         for (x, y, px) in out.enumerate_pixels_mut() {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
             let cx = if fx < r { r } else if fx > sw as f32 - r { sw as f32 - r } else { fx };
-            let cy = if fy < r { r } else if fy > sh as f32 - r { sh as f32 - r } else { fy };
+            let cy = if fy < r { r } else if bottom && fy > sh as f32 - r { sh as f32 - r } else { fy };
             let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
             let a = (r - d + 0.5).clamp(0.0, 1.0);
             px.0[3] = (f32::from(px.0[3]) * a) as u8;
@@ -532,12 +609,17 @@ fn make_skin(img: &RgbaImage, w: u32, h: u32, radius: f32) -> Option<Skin> {
 /// caller should draw the placeholder card instead.
 #[allow(clippy::too_many_arguments)]
 fn draw_photo(p: &mut Paint, app: &mut App, id: i64, img: &RgbaImage, x: f32, y: f32, w: f32, h: f32, clip_top: f32) -> bool {
+    draw_photo_corners(p, app, id, img, [x, y, w, h], clip_top, true)
+}
+/// A photo with its bottom corners square, for the top of a card.
+fn draw_photo_corners(p: &mut Paint, app: &mut App, id: i64, img: &RgbaImage, [x, y, w, h]: [f32; 4], clip_top: f32, bottom: bool) -> bool {
     let res = p.k.clamp(1.0, 1.5);
     let key = (id, (w * res) as u16, (h * res) as u16);
+    let r = if bottom { 14.0 } else { 18.0 };
     let skin = app
         .skins
         .entry(key)
-        .or_insert_with(|| make_skin(img, u32::from(key.1), u32::from(key.2), 14.0 * res));
+        .or_insert_with(|| make_skin_corners(img, u32::from(key.1), u32::from(key.2), r * res, bottom));
     let Some(skin) = skin.as_ref() else {
         return false;
     };
@@ -1006,6 +1088,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     app.bubbles.clear();
     app.texts.clear();
     app.link_hits.clear();
+    app.cards.clear();
     app.tap_slots.clear();
     app.pick_slots.clear();
     app.picker_rect = [0.0; 4];
@@ -1057,6 +1140,8 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
             Block::Attachment { image: true, size, .. } => (4.0, size.1, vec![]),
             Block::Attachment { .. } => (4.0, 40.0, vec![]),
             Block::Note(..) => (3.0, 15.0, vec![]),
+            Block::Link { size, reactions, .. } => (if reactions.is_empty() { 4.0 } else { 14.0 }, size.1 + CARD_FOOT, vec![]),
+            Block::Quote { .. } => (8.0, 24.0, vec![]),
         };
         y += gap;
         placed.push(Placed { y, h: height, lines });
@@ -1210,6 +1295,59 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     } else {
                         p.text(ax + 14.0, top + 11.0, aw - 20.0, 18.0, &p.fit(label, aw - 24.0, 12.0), pal().muted, 12.0, false);
                     }
+                }
+            }
+            Block::Quote { who, text, mine, indent } => {
+                if top >= area_top {
+                    let label = if who.is_empty() { text.clone() } else { format!("{who}: {text}") };
+                    let label = p.fit(&label, max_bubble - 40.0, 12.0);
+                    let qw = p.tw(&label, 12.0) + 24.0;
+                    let qx = if *mine { w - pad - qw } else { pad + if *indent { 30.0 } else { 0.0 } };
+                    p.border(qx, top, qw, pl.h, pal().line, 12.0);
+                    p.text(qx + 12.0, top + 4.0, qw - 16.0, 16.0, &label, pal().dim, 12.0, false);
+                    // The thread line down to the reply.
+                    let lx = if *mine { qx + qw - 18.0 } else { qx + 18.0 };
+                    p.fill(lx, top + pl.h, 1.5, 8.0, pal().line, 0.0);
+                }
+            }
+            Block::Link { guid, link, mine, indent, reactions, size } => {
+                let (cw, ih) = *size;
+                let ch = pl.h;
+                let cx = if *mine { w - pad - cw } else { pad + if *indent { 30.0 } else { 0.0 } };
+                let y0 = top.max(area_top);
+                if top + ch <= area_top {
+                    continue;
+                }
+                let play = link.video.then_some(link.image).flatten();
+                app.cards.push((guid.clone(), [cx, y0, cw, top + ch - y0], link.url.clone(), play));
+                app.bubbles.push(crate::react::BubbleHit { guid: guid.clone(), rect: [cx, y0, cw, top + ch - y0] });
+                if app.tapbar.as_ref().is_some_and(|t| t.guid == *guid) {
+                    tapbar_at = Some((cx, top, cw, ch, *mine));
+                }
+                p.cursor(cx, y0, cw, top + ch - y0, Cursor::Pointer);
+                p.fill(cx, top, cw, ch, pal().surface, 18.0);
+                if let Some(id) = link.image.filter(|_| ih > 0.0) {
+                    app.want_image(id, false);
+                    let ready = match app.images.get(&id) {
+                        Some(Img::Ready(img)) => Some(img.clone()),
+                        _ => None,
+                    };
+                    if let Some(img) = ready {
+                        draw_photo_corners(&mut p, app, id, &img, [cx, top, cw, ih], area_top, false);
+                    }
+                    if link.video && top + ih / 2.0 - 22.0 >= area_top {
+                        p.circle(cx + cw / 2.0 - 22.0, top + ih / 2.0 - 22.0, 44.0, pal().scrim);
+                        p.centered(cx + cw / 2.0 - 20.0, top + ih / 2.0 - 12.0, 44.0, 24.0, "▶", pal().scrim_ink, 18.0, false);
+                    }
+                }
+                let fy = top + ih;
+                if fy + 8.0 >= area_top {
+                    let title = if link.title.is_empty() { &link.url } else { &link.title };
+                    p.text(cx + 12.0, fy + 8.0, cw - 24.0, 18.0, &p.fit(title, cw - 24.0, 13.0), pal().high, 13.0, true);
+                    p.text(cx + 12.0, fy + 27.0, cw - 24.0, 16.0, &p.fit(&link.site, cw - 24.0, 11.0), pal().dim, 11.0, false);
+                }
+                if !reactions.is_empty() && top - 12.0 >= area_top {
+                    reaction_pill(&mut p, &mut app.budget, reactions, cx, cw, top, *mine);
                 }
             }
             Block::Note(text, right, color) => {
@@ -1591,7 +1729,7 @@ pub fn native_viewer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let (day, at) = sep_label(shot.date);
     p.text(20.0, 15.0, w * 0.4, 20.0, &p.fit(&who, w * 0.4, 14.0), pal().high, 14.0, true);
     let sub_x = 20.0 + p.twb(&p.fit(&who, w * 0.4, 14.0), 14.0, true) + 14.0;
-    let kind = if shot.video { "Video" } else { "Photo" };
+    let kind = if shot.link.is_some() { p.fit(&shot.name, w * 0.3, 12.0) } else if shot.video { "Video".into() } else { "Photo".into() };
     p.text(sub_x, 17.0, (w * 0.5).max(0.0), 18.0, &format!("{day} {at} · {kind}"), pal().dim, 12.0, false);
     if count > 1 {
         let label = format!("{} / {count}", index + 1);
@@ -2181,6 +2319,7 @@ pub fn cell_chats(app: &mut App, buf: &mut Buffer) -> bool {
 
 pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
     app.hits.clear();
+    app.cards.clear();
     clear(buf, pal().bg);
     let mut c = Cells { buf };
     let (w, h) = (c.w(), c.h());
@@ -2258,6 +2397,13 @@ pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
             }
             Block::Attachment { label, .. } => (0, vec![label.clone()]),
             Block::Note(t, ..) => (0, vec![t.clone()]),
+            Block::Link { link, .. } => {
+                let title = if link.title.is_empty() { link.url.clone() } else { link.title.clone() };
+                (0, vec![format!("{} {title} · {}", if link.video { "▶" } else { "🔗" }, link.site)])
+            }
+            Block::Quote { who, text, .. } => {
+                (0, vec![if who.is_empty() { format!("↪ {text}") } else { format!("↪ {who}: {text}") }])
+            }
         };
         y += gap;
         let hgt = lines.len() as i32;
@@ -2328,6 +2474,25 @@ pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
                     c.bg(ax + 1, row, lw, pal().surface);
                     c.put(ax + 2, row, &label, pal().muted, None, false);
                     c.put(ax + 1 + lw, row, "▌", pal().surface, None, false);
+                }
+                Block::Link { guid, link, mine, indent, .. } => {
+                    let label = truncate(line, max_bubble as usize);
+                    let lw = width(&label) as u16 + 2;
+                    let ax = if *mine { w.saturating_sub(lw + 4) } else { 2 + if *indent { 3 } else { 0 } };
+                    let play = link.video.then_some(link.image).flatten();
+                    app.cards.push((guid.clone(), [f32::from(ax), f32::from(row), f32::from(lw + 2), 1.0], link.url.clone(), play));
+                    c.put(ax, row, "▐", pal().surface, None, false);
+                    c.bg(ax + 1, row, lw, pal().surface);
+                    c.put(ax + 2, row, &label, pal().ink, None, false);
+                    c.put(ax + 1 + lw, row, "▌", pal().surface, None, false);
+                }
+                Block::Quote { mine, indent, .. } => {
+                    let label = truncate(line, max_bubble as usize);
+                    if *mine {
+                        c.right(w.saturating_sub(4), row, &label, pal().dim, None, false);
+                    } else {
+                        c.put(3 + if *indent { 3 } else { 0 }, row, &label, pal().dim, None, false);
+                    }
                 }
                 Block::Note(_, right, color) => {
                     if *right {

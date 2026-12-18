@@ -475,6 +475,8 @@ pub struct Message {
     pub edited: bool,
     /// Optimistic local echo while osascript runs.
     pub pending: bool,
+    pub link: Option<LinkPreview>,
+    pub reply: Option<Reply>,
 }
 impl Message {
     pub fn text(&self) -> &str {
@@ -512,6 +514,83 @@ pub struct RawMessage {
     pub retracted: bool,
     pub edited: bool,
     pub attachments: Vec<Attachment>,
+    /// A link preview Messages made, with its pictures as hidden attachments.
+    pub link: Option<LinkPreview>,
+    /// The message this one replies to, inline.
+    pub reply: Option<RawReply>,
+}
+
+/// The message a reply answers, as the thread query finds it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RawReply {
+    pub guid: String,
+    pub text: String,
+    pub from_me: bool,
+    pub sender: String,
+}
+
+/// Who and what a reply answers, ready to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    pub guid: String,
+    pub who: String,
+    pub text: String,
+}
+
+/// A rich link: what Messages shows for a URL on its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkPreview {
+    pub url: String,
+    pub title: String,
+    pub site: String,
+    /// The preview picture, an attachment ROWID.
+    pub image: Option<i64>,
+    /// The page has a video to play (YouTube and the like).
+    pub video: bool,
+}
+
+/// Read a message's `payload_data`: an NSKeyedArchiver plist holding
+/// LPLinkMetadata. Its pictures point by index into the message's hidden
+/// attachments, `hidden`, in ROWID order.
+pub fn parse_rich_link(payload: &[u8], hidden: &[i64]) -> Option<LinkPreview> {
+    use plist::Value;
+    let root = Value::from_reader(std::io::Cursor::new(payload)).ok()?;
+    let root = root.as_dictionary()?;
+    let objects = root.get("$objects")?.as_array()?;
+    fn deref<'a>(objects: &'a [Value], v: &'a Value) -> Option<&'a Value> {
+        match v {
+            Value::Uid(u) => objects.get(u.get() as usize).filter(|o| o.as_string() != Some("$null")),
+            other => Some(other),
+        }
+    }
+    let get = |v| deref(objects, v);
+    let top = get(root.get("$top")?.as_dictionary()?.get("root")?)?.as_dictionary()?;
+    let meta = get(top.get("richLinkMetadata")?)?.as_dictionary()?;
+    let text = |key: &str| meta.get(key).and_then(get).and_then(Value::as_string).unwrap_or_default().trim().to_string();
+    let url = |key: &str| {
+        let u = meta.get(key).and_then(get)?.as_dictionary()?;
+        u.get("NS.relative").and_then(get)?.as_string().map(str::to_string)
+    };
+    let url = url("URL").or_else(|| url("originalURL"))?;
+    let image = meta
+        .get("image")
+        .and_then(get)
+        .and_then(Value::as_dictionary)
+        .and_then(|d| d.get("richLinkImageAttachmentSubstituteIndex")?.as_unsigned_integer())
+        .and_then(|i| hidden.get(i as usize).copied());
+    let video = ["video", "videos", "videoMetadata"].iter().any(|k| meta.get(k).and_then(get).is_some());
+    let mut site = text("siteName");
+    if site.is_empty() {
+        site = host_of(&url);
+    }
+    Some(LinkPreview { title: text("title"), site, image, video, url })
+}
+
+/// `www.youtube.com` from a URL, without the `www.`.
+pub fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.strip_prefix("www.").unwrap_or(host).to_string()
 }
 
 /// Fold tapbacks onto their targets and turn system rows into events. Input
@@ -561,7 +640,7 @@ pub fn build_thread(raw: Vec<RawMessage>, contacts: &Contacts) -> Vec<Message> {
             match r.item_type {
                 0 => {
                     let text = r.text.replace('\u{fffc}', "").trim().to_string();
-                    if text.is_empty() && r.attachments.is_empty() {
+                    if text.is_empty() && r.attachments.is_empty() && r.link.is_none() {
                         continue;
                     }
                     Body::Text(text)
@@ -578,6 +657,17 @@ pub fn build_thread(raw: Vec<RawMessage>, contacts: &Contacts) -> Vec<Message> {
                 _ => continue,
             }
         };
+        let reply = r.reply.as_ref().map(|o| Reply {
+            guid: o.guid.clone(),
+            who: if o.from_me {
+                "You".into()
+            } else if o.sender.is_empty() {
+                String::new()
+            } else {
+                contacts.first_name(&o.sender)
+            },
+            text: o.text.replace('\u{fffc}', "").trim().to_string(),
+        });
         index.insert(r.guid.clone(), out.len());
         out.push(Message {
             id: r.id,
@@ -594,6 +684,8 @@ pub fn build_thread(raw: Vec<RawMessage>, contacts: &Contacts) -> Vec<Message> {
             failed: r.failed,
             edited: r.edited,
             pending: false,
+            link: r.link,
+            reply,
         });
     }
     out
@@ -635,6 +727,68 @@ pub fn from_hex(hex: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    /// An archive shaped like Messages' URL balloon payload.
+    fn balloon(video: bool) -> Vec<u8> {
+        use plist::{Dictionary, Uid, Value};
+        let uid = |n| Value::Uid(Uid::new(n));
+        let dict = |pairs: Vec<(&str, Value)>| {
+            let mut d = Dictionary::new();
+            for (k, v) in pairs {
+                d.insert(k.into(), v);
+            }
+            Value::Dictionary(d)
+        };
+        let mut meta = vec![("URL", uid(3)), ("title", uid(5)), ("siteName", uid(6)), ("image", uid(7)), ("icon", uid(0))];
+        if video {
+            meta.push(("video", uid(8)));
+        }
+        let objects = vec![
+            Value::String("$null".into()),
+            dict(vec![("richLinkMetadata", uid(2))]),
+            dict(meta),
+            dict(vec![("NS.base", uid(0)), ("NS.relative", uid(4))]),
+            Value::String("https://video.example.com/watch?v=1".into()),
+            Value::String("A long walk".into()),
+            Value::String("Example Video".into()),
+            dict(vec![("richLinkImageAttachmentSubstituteIndex", Value::Integer(1.into()))]),
+            dict(vec![("URL", uid(3))]),
+        ];
+        let root = dict(vec![
+            ("$top", dict(vec![("root", uid(1))])),
+            ("$objects", Value::Array(objects)),
+            ("$archiver", Value::String("NSKeyedArchiver".into())),
+        ]);
+        let mut out = vec![];
+        root.to_writer_binary(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_url_balloon_becomes_a_preview() {
+        let l = parse_rich_link(&balloon(true), &[71, 72]).unwrap();
+        assert_eq!(l.url, "https://video.example.com/watch?v=1");
+        assert_eq!(l.title, "A long walk");
+        assert_eq!(l.site, "Example Video");
+        assert_eq!(l.image, Some(72), "index 1 of the hidden attachments");
+        assert!(l.video);
+        let l = parse_rich_link(&balloon(false), &[71]).unwrap();
+        assert!(!l.video);
+        assert_eq!(l.image, None, "no attachment at that index");
+        assert!(parse_rich_link(b"not a plist", &[]).is_none());
+        assert_eq!(host_of("https://www.youtube.com/watch?v=x"), "youtube.com");
+    }
+
+    #[test]
+    fn a_reply_names_what_it_answers() {
+        let mut r = RawMessage { id: 2, guid: "B".into(), text: "Sure".into(), from_me: true, ..Default::default() };
+        r.reply = Some(RawReply { guid: "A".into(), text: "Dinner?\u{fffc}".into(), from_me: false, sender: "+15550100000".into() });
+        let out = build_thread(vec![r], &Contacts::default());
+        let reply = out[0].reply.as_ref().unwrap();
+        assert_eq!(reply.guid, "A");
+        assert_eq!(reply.text, "Dinner?");
+        assert!(!reply.who.is_empty());
+    }
+
     use super::*;
 
     #[test]

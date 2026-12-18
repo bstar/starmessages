@@ -19,6 +19,11 @@ runs in terminal cells and hands videos to mpv.
 - Tapbacks and emoji reactions with the same mouse controls as Messages
   (needs Accessibility on the Mac, see below).
 - Select text in a bubble to copy it, and click links to open them.
+- Link previews as Messages makes them, with the title, site and picture.
+  YouTube and other video links play in the viewer, fetched with `yt-dlp`
+  (on the PATH) at up to 720p; in terminal cells they open in mpv.
+- Inline replies show what they answer above them, and the message answered
+  shows how many replies it has.
 - Right-click menus as in Messages: on a message (Copy for a selection, and
   Open or Copy Link over a link), on a photo or file (Open, Copy Image, Save to
   Downloads), on a conversation (Pin, Mark as Read or Unread) and in the

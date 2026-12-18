@@ -210,6 +210,17 @@ impl App {
             self.show(Pane::Thread, (lx, ly), entries);
             return true;
         }
+        if let Some((guid, url, play)) = self.cards.iter().rev().find(|c| inside(&c.1, lx, ly)).map(|c| (c.0.clone(), c.2.clone(), c.3)) {
+            let mut entries = vec![];
+            if let Some(id) = play {
+                entries.push(item("Play", Act::Open(id)));
+            }
+            entries.push(item("Open Link", Act::OpenLink(url.clone())));
+            entries.push(item("Copy Link", Act::CopyLink(url)));
+            self.open_tapbar(guid);
+            self.show(Pane::Thread, (lx, ly), entries);
+            return true;
+        }
         let Some(guid) = self.bubbles.iter().rev().find(|b| inside(&b.rect, lx, ly)).map(|b| b.guid.clone()) else {
             self.tapbar = None;
             self.touch();

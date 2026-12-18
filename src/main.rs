@@ -718,6 +718,31 @@ fn check(host: &str) -> Result<()> {
         },
         None => lap("poster", "no video in recent threads".into()),
     }
+    // Link previews and inline replies in recent threads.
+    let (mut links, mut pictures, mut videos, mut replies, mut quoted) = (0, 0, 0, 0, 0);
+    let mut picture = None;
+    for c in convos.iter().take(40) {
+        for m in remote.thread(&c.chat_ids, 300).unwrap_or_default() {
+            if let Some(l) = &m.link {
+                links += 1;
+                pictures += usize::from(l.image.is_some());
+                videos += usize::from(l.video);
+                picture = picture.or(l.image);
+            }
+            if let Some(r) = &m.reply {
+                replies += 1;
+                quoted += usize::from(!r.text.is_empty());
+            }
+        }
+    }
+    lap("links", format!("{links} previews, {pictures} with a picture, {videos} with video"));
+    lap("replies", format!("{replies} replies, {quoted} with the original's text"));
+    if let Some(id) = picture {
+        match remote.image(id, 720, false) {
+            Ok(jpeg) => lap("link picture", format!("{} KB jpeg", jpeg.len() / 1024)),
+            Err(e) => lap("link picture", format!("failed: {e:#}")),
+        }
+    }
     lap("token", format!("{} chars", remote.change_token()?.len()));
     // The setup steps the app runs: agent, keep-awake, reactions, push.
     match remote.install_agent() {

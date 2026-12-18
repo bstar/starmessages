@@ -21,6 +21,7 @@ tracing = "0.1"
 unicode-width = "0.2"
 starcore = { git = "https://github.com/bstar/starcore", tag = "v0.27.0", version = "0.27", default-features = false, features = ["terminal-graphics", "image", "media"] }
 emojis = "0.9.1"
+plist = { version = "1", default-features = false }
 
 # Crossterm 0.29.0 underflows on zero mouse/cursor coordinates, so this is
 # starcore's pinned fix (git rev d4e9929) plus OSC 72 and OSC 5522 parsing, so

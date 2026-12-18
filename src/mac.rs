@@ -378,8 +378,16 @@ printf '%s
                     coalesce((SELECT h.id FROM handle h WHERE h.ROWID = m.handle_id),'') AS sender,
                     (SELECT group_concat(a.ROWID || char(31) || coalesce(a.transfer_name, a.filename, 'attachment') || char(31) || coalesce(a.mime_type,'') || char(31) || coalesce(a.total_bytes,0), char(30))
                        FROM message_attachment_join maj JOIN attachment a ON a.ROWID = maj.attachment_id
-                      WHERE maj.message_id = m.ROWID AND coalesce(a.hide_attachment,0) = 0) AS atts
+                      WHERE maj.message_id = m.ROWID AND coalesce(a.hide_attachment,0) = 0) AS atts,
+                    CASE WHEN m.balloon_bundle_id = 'com.apple.messages.URLBalloonProvider' THEN hex(m.payload_data) ELSE '' END AS rl,
+                    CASE WHEN m.balloon_bundle_id = 'com.apple.messages.URLBalloonProvider' THEN
+                      (SELECT group_concat(id) FROM (SELECT a.ROWID AS id FROM message_attachment_join maj JOIN attachment a ON a.ROWID = maj.attachment_id
+                        WHERE maj.message_id = m.ROWID AND coalesce(a.hide_attachment,0) = 1 ORDER BY a.ROWID)) ELSE '' END AS hid,
+                    coalesce(m.thread_originator_guid,'') AS og,
+                    coalesce(o.text,'') AS otext, hex(o.attributedBody) AS obody, coalesce(o.is_from_me,0) AS ome,
+                    coalesce((SELECT h.id FROM handle h WHERE h.ROWID = o.handle_id),'') AS osender
                FROM chat_message_join cm JOIN message m ON m.ROWID = cm.message_id
+               LEFT JOIN message o ON o.guid = m.thread_originator_guid AND m.thread_originator_guid != ''
               WHERE cm.chat_id IN ({})
               GROUP BY m.ROWID
               ORDER BY cm.message_date DESC
@@ -420,6 +428,13 @@ printf '%s
                         })
                     })
                     .collect(),
+                link: rich_link(r),
+                reply: Some(string(r, "og")).filter(|g| !g.is_empty()).map(|guid| model::RawReply {
+                    guid,
+                    text: text_of_cols(r, "otext", "obody"),
+                    from_me: int(r, "ome") != 0,
+                    sender: string(r, "osender"),
+                }),
             })
             .collect();
         rows.reverse();
@@ -664,15 +679,28 @@ fn string(row: &Value, key: &str) -> String {
 }
 /// Plain `text` when present, otherwise the attributedBody archive.
 fn text_of(row: &Value) -> String {
-    let text = string(row, "text");
+    text_of_cols(row, "text", "body")
+}
+fn text_of_cols(row: &Value, text: &str, body: &str) -> String {
+    let text = string(row, text);
     if !text.trim().is_empty() {
         return text;
     }
-    let body = string(row, "body");
+    let body = string(row, body);
     if body.is_empty() {
         return String::new();
     }
     model::decode_attributed_body(&model::from_hex(&body)).unwrap_or_default()
+}
+
+/// A URL balloon's preview, from its payload and hidden attachments.
+fn rich_link(row: &Value) -> Option<model::LinkPreview> {
+    let hex = string(row, "rl");
+    if hex.is_empty() {
+        return None;
+    }
+    let hidden: Vec<i64> = string(row, "hid").split(',').filter_map(|i| i.parse().ok()).collect();
+    model::parse_rich_link(&model::from_hex(&hex), &hidden)
 }
 
 fn fnv(bytes: &[u8]) -> u64 {

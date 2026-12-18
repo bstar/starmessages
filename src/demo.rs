@@ -151,6 +151,15 @@ fn thread(key: &str) -> Vec<RawMessage> {
             mime: "video/quicktime".into(),
             bytes: 8_400_000,
         });
+        let url = "https://video.example.com/watch?v=noodles";
+        let mut video = msg(1072, at(0, 9, 44), Some(MAYA), url);
+        video.link = Some(crate::model::LinkPreview {
+            url: url.into(),
+            title: "How the noodles get pulled, start to finish".into(),
+            site: "video.example.com".into(),
+            image: Some(4840),
+            video: true,
+        });
         let mut sms = msg(108, at(0, 9, 47), None, "On the train, will reply properly in a bit");
         sms.service = "SMS".into();
         let mut last = msg(110, at(0, 9, 51), None, "Sounds good, see you at 7!");
@@ -165,8 +174,18 @@ fn thread(key: &str) -> Vec<RawMessage> {
             photo,
             msg(107, at(0, 9, 42), Some(MAYA), "The line out front right now. Menu’s at https://ramen.example.com/menu"),
             clip,
+            video,
             sms,
-            msg(109, at(0, 9, 50), None, "No worries, I’ll grab a table"),
+            {
+                let mut reply = msg(109, at(0, 9, 50), None, "No worries, I’ll grab a table");
+                reply.reply = Some(crate::model::RawReply {
+                    guid: "G105".into(),
+                    text: "Running a little late, maybe 7:15".into(),
+                    from_me: false,
+                    sender: MAYA.into(),
+                });
+                reply
+            },
             last,
         ];
     }

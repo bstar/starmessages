@@ -100,6 +100,11 @@ pub enum Media {
     Video { id: i64 },
     /// Contact photos from the address book.
     Photos,
+    /// A link's video (YouTube and the like), fetched here with yt-dlp to
+    /// play in the viewer, where `id` is its preview picture.
+    LinkVideo { id: i64, url: String },
+    /// Open a link's video in mpv, which streams it through yt-dlp.
+    PlayLink { url: String },
     /// Put a picture on this desktop's clipboard (Wayland).
     CopyImage { id: i64 },
     /// Copy the original file into ~/Downloads under its name.
@@ -187,6 +192,17 @@ fn media_loop(host: Option<String>, rx: Receiver<Media>, tx: Sender<Update>) {
                     _ => Err("the demo has no videos to play".into()),
                 },
             ),
+            Media::LinkVideo { id, url } => Update::Video(
+                id,
+                match &dir {
+                    Some(dir) => link_video(dir, id, &url, &tx),
+                    None => Err("the demo has no videos to play".into()),
+                },
+            ),
+            Media::PlayLink { url } => Update::Note(match mpv(std::path::Path::new(&url), true) {
+                Ok(()) => String::new(),
+                Err(e) => format!("Could not open it: {e}"),
+            }),
             Media::CopyImage { id } => Update::Note(match copy_image(remote.as_ref(), dir.as_ref(), id) {
                 Ok(()) => "Image copied".into(),
                 Err(e) => format!("Could not copy it: {e}"),
@@ -253,13 +269,17 @@ fn play(remote: Option<&Remote>, dir: Option<&PathBuf>, id: i64, video: bool, tx
         }
         path
     };
+    mpv(&path, video)
+}
+/// Hand a file or URL to mpv, detached.
+fn mpv(path: &std::path::Path, video: bool) -> Result<(), String> {
     let mut cmd = std::process::Command::new("mpv");
     cmd.args(["--force-window=immediate", "--keep-open=yes", "--really-quiet"]);
     if !video {
         cmd.arg("--image-display-duration=inf");
     }
     cmd.arg("--")
-        .arg(&path)
+        .arg(path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -326,6 +346,34 @@ fn free_name(dir: &std::path::Path, name: &str) -> PathBuf {
         n += 1;
     }
     path
+}
+/// A link's video, downloaded once into the cache by yt-dlp: MP4 at most
+/// 720p, which the viewer decodes.
+fn link_video(dir: &std::path::Path, id: i64, url: &str, tx: &Sender<Update>) -> Result<PathBuf, String> {
+    let path = dir.join(format!("{id}.link.mp4"));
+    if path.exists() {
+        return Ok(path);
+    }
+    tx.send(Update::Note("Downloading video…".into())).ok();
+    let part = dir.join(format!("{id}.link.part.mp4"));
+    let out = std::process::Command::new("yt-dlp")
+        .args(["--no-playlist", "--quiet", "--no-warnings", "--no-progress", "--force-overwrites"])
+        .args(["-f", "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b"])
+        .args(["--merge-output-format", "mp4", "-o"])
+        .arg(&part)
+        .arg("--")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("yt-dlp: {e}"))?;
+    if !out.status.success() || !part.exists() {
+        std::fs::remove_file(&part).ok();
+        let why = String::from_utf8_lossy(&out.stderr);
+        let why = why.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("yt-dlp could not fetch it");
+        return Err(why.trim_start_matches("ERROR: ").to_string());
+    }
+    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 /// A video's original file, copied once into the cache.
 fn video_file(remote: &Remote, dir: &std::path::Path, id: i64, tx: &Sender<Update>) -> Result<PathBuf, String> {
