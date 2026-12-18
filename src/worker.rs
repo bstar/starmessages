@@ -273,7 +273,7 @@ fn play(remote: Option<&Remote>, dir: Option<&PathBuf>, id: i64, video: bool, tx
 }
 /// Hand a file or URL to mpv, detached.
 fn mpv(path: &std::path::Path, video: bool) -> Result<(), String> {
-    let mut cmd = std::process::Command::new("mpv");
+    let mut cmd = helper("mpv");
     cmd.args(["--force-window=immediate", "--keep-open=yes", "--really-quiet"]);
     if !video {
         cmd.arg("--image-display-duration=inf");
@@ -308,7 +308,7 @@ fn copy_image(remote: Option<&Remote>, dir: Option<&PathBuf>, id: i64) -> Result
             out.into_inner()
         }
     };
-    let mut child = std::process::Command::new("wl-copy")
+    let mut child = helper("wl-copy")
         .args(["--type", "image/jpeg"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -356,7 +356,7 @@ fn link_video(dir: &std::path::Path, id: i64, url: &str, tx: &Sender<Update>) ->
     }
     tx.send(Update::Note("Downloading video…".into())).ok();
     let part = dir.join(format!("{id}.link.part.mp4"));
-    let out = std::process::Command::new("yt-dlp")
+    let out = helper("yt-dlp")
         .args(["--no-playlist", "--quiet", "--no-warnings", "--no-progress", "--force-overwrites"])
         .args(["-f", "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/b"])
         .args(["--merge-output-format", "mp4", "-o"])
@@ -374,6 +374,14 @@ fn link_video(dir: &std::path::Path, id: i64, url: &str, tx: &Sender<Update>) ->
     }
     std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
     Ok(path)
+}
+/// A desktop program such as mpv, run without the library path a Nix shell
+/// may have set for this app: a system mpv or ffmpeg loading those older
+/// libraries refuses to start.
+pub fn helper(program: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    cmd.env_remove("LD_LIBRARY_PATH");
+    cmd
 }
 /// A video's original file, copied once into the cache.
 fn video_file(remote: &Remote, dir: &std::path::Path, id: i64, tx: &Sender<Update>) -> Result<PathBuf, String> {

@@ -92,7 +92,7 @@ pub fn best_image(types: &[String]) -> Option<&str> {
 /// when `files`, and plain text, each as (MIME type, bytes).
 pub fn wl_clipboard(files: bool) -> Result<Vec<(String, Vec<u8>)>, String> {
     let run = |args: &[&str]| -> Result<Vec<u8>, String> {
-        let out = std::process::Command::new("wl-paste")
+        let out = crate::worker::helper("wl-paste")
             .args(args)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
