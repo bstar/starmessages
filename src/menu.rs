@@ -15,6 +15,8 @@ pub enum Act {
     /// An attachment: open it in the viewer, copy the picture, or save the
     /// original to ~/Downloads under its name.
     Open(i64),
+    /// Play or pause an audio attachment in its bubble.
+    Audio(i64),
     CopyImage(i64),
     Save(i64, String),
     /// A conversation in the list, by key.
@@ -210,6 +212,25 @@ impl App {
             self.show(Pane::Thread, (lx, ly), entries);
             return true;
         }
+        if let Some(id) = self.audio_hits.iter().find(|h| inside(&h.1, lx, ly)).map(|h| h.0) {
+            let name = self
+                .thread
+                .iter()
+                .flat_map(|m| m.attachments.iter())
+                .find(|a| a.id == id)
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
+            let playing = self.audio.as_ref().is_some_and(|a| a.id == id && !a.ended && !a.paused);
+            let entries = vec![
+                item(if playing { "Pause" } else { "Play" }, Act::Audio(id)),
+                line(),
+                item("Save to Downloads", Act::Save(id, name)),
+            ];
+            self.tapbar = None;
+            self.picker = None;
+            self.show(Pane::Thread, (lx, ly), entries);
+            return true;
+        }
         if let Some((guid, url, play)) = self.cards.iter().rev().find(|c| inside(&c.1, lx, ly)).map(|c| (c.0.clone(), c.2.clone(), c.3)) {
             let mut entries = vec![];
             if let Some(id) = play {
@@ -306,6 +327,7 @@ impl App {
             }
             Act::OpenLink(url) => self.open_link(&url),
             Act::Open(id) => self.expand(id),
+            Act::Audio(id) => self.toggle_audio(id),
             Act::CopyImage(id) => self.media_job(crate::worker::Media::CopyImage { id }),
             Act::Save(id, name) => self.media_job(crate::worker::Media::Save { id, name }),
             Act::OpenConvo(key) => {

@@ -22,6 +22,9 @@ runs in terminal cells and hands videos to mpv.
 - Link previews as Messages makes them, with the title, site and picture.
   YouTube and other video links play in the viewer, fetched with `yt-dlp`
   (on the PATH) at up to 720p; in terminal cells they open in mpv.
+- Music and voice messages play in their bubble through mpv (on the PATH):
+  click to play or pause, click the bar to seek. The sound comes out of the
+  computer running starmessages.
 - Inline replies show what they answer above them, and the message answered
   shows how many replies it has.
 - Right-click menus as in Messages: on a message (Copy for a selection, and

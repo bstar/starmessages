@@ -160,6 +160,13 @@ fn thread(key: &str) -> Vec<RawMessage> {
             image: Some(4840),
             video: true,
         });
+        let mut memo = msg(1073, at(0, 9, 45), Some(MAYA), "");
+        memo.attachments.push(Attachment {
+            id: 4850,
+            name: "Audio Message.caf".into(),
+            mime: String::new(),
+            bytes: 184_000,
+        });
         let mut sms = msg(108, at(0, 9, 47), None, "On the train, will reply properly in a bit");
         sms.service = "SMS".into();
         let mut last = msg(110, at(0, 9, 51), None, "Sounds good, see you at 7!");
@@ -175,6 +182,7 @@ fn thread(key: &str) -> Vec<RawMessage> {
             msg(107, at(0, 9, 42), Some(MAYA), "The line out front right now. Menu’s at https://ramen.example.com/menu"),
             clip,
             video,
+            memo,
             sms,
             {
                 let mut reply = msg(109, at(0, 9, 50), None, "No worries, I’ll grab a table");

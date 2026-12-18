@@ -166,6 +166,11 @@ pub struct App {
     /// The video playing in the viewer, and the one being downloaded for it.
     pub video: Option<Playing>,
     video_wanted: Option<i64>,
+    /// The audio attachment playing in its bubble, and one being fetched.
+    pub audio: Option<crate::audio::Player>,
+    pub audio_wanted: Option<i64>,
+    /// Audio players as drawn: attachment, the whole player, its bar.
+    pub audio_hits: Vec<(i64, [f32; 4], [f32; 4])>,
     video_seq: u64,
     /// The frontend can decode video, and reads this machine's files itself.
     pub can_video: bool,
@@ -302,6 +307,9 @@ impl App {
             viewer_box: [0.0; 4],
             video: None,
             video_wanted: None,
+            audio: None,
+            audio_wanted: None,
+            audio_hits: vec![],
             video_seq: 0,
             can_video: false,
             local_media: false,
@@ -610,9 +618,35 @@ impl App {
             self.close_viewer();
         }
     }
+    /// Play an audio attachment, or pause or go on with the one playing.
+    pub fn toggle_audio(&mut self, id: i64) {
+        match &mut self.audio {
+            Some(a) if a.id == id && !a.ended => a.toggle(),
+            _ if self.audio_wanted == Some(id) => {}
+            _ => {
+                self.audio = None;
+                self.audio_wanted = Some(id);
+                self.status = "Loading audio…".into();
+                self.media.send(Media::Audio { id }).ok();
+            }
+        }
+        self.touch();
+    }
     fn thread_pointer(&mut self, x: u16, y: u16) {
         let k = if self.graphical { self.scale.max(0.1) } else { 1.0 };
         let (px, py) = (f32::from(x) / k, f32::from(y) / k);
+        let inside = |[hx, hy, hw, hh]: [f32; 4]| px >= hx && px < hx + hw && py >= hy && py < hy + hh;
+        if let Some((id, _, bar)) = self.audio_hits.iter().find(|h| inside(h.1)).copied() {
+            match &mut self.audio {
+                // The bar of the one playing seeks; anywhere else plays or pauses.
+                Some(a) if a.id == id && !a.ended && inside([bar[0], bar[1] - 8.0, bar[2], bar[3] + 16.0]) => {
+                    a.seek(f64::from((px - bar[0]) / bar[2].max(1.0)));
+                    self.touch();
+                }
+                _ => self.toggle_audio(id),
+            }
+            return;
+        }
         let hit = self
             .hits
             .iter()
@@ -876,6 +910,9 @@ impl App {
         if self.thread_key.as_deref() != Some(key) {
             self.thread_key = Some(key.into());
             self.thread.clear();
+            // Its player goes with the conversation, as in Messages.
+            self.audio = None;
+            self.audio_wanted = None;
             self.thread_loading = true;
             self.scroll = 0;
             self.tx.send(Request::Open(key.into(), c.chat_ids.clone())).ok();
@@ -902,6 +939,8 @@ impl App {
         self.selected = None;
         self.thread_key = None;
         self.thread.clear();
+        self.audio = None;
+        self.audio_wanted = None;
         self.focus("to");
     }
     fn cancel_new(&mut self) {
@@ -1083,6 +1122,18 @@ impl App {
                 }
             }
             Update::Note(text) => self.status = text,
+            Update::Audio(id, result) => {
+                if self.audio_wanted == Some(id) {
+                    self.audio_wanted = None;
+                    match result.and_then(|path| crate::audio::Player::start(id, &path)) {
+                        Ok(player) => {
+                            self.audio = Some(player);
+                            self.status.clear();
+                        }
+                        Err(e) => self.status = format!("Could not play it: {e}"),
+                    }
+                }
+            }
             Update::Video(id, result) => match result {
                 Ok(path) => self.start_video(id, path),
                 Err(e) if self.video_wanted == Some(id) => {
@@ -1902,6 +1953,10 @@ impl App {
 
     pub fn tick(&mut self) -> bool {
         let mut changed = false;
+        if self.audio.as_mut().is_some_and(|a| a.poll()) {
+            self.touch();
+            changed = true;
+        }
         if self.files.as_mut().is_some_and(|f| f.poll()) {
             if let Some(f) = &self.files {
                 self.files_dir = Some(f.dir.clone());

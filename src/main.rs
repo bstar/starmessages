@@ -1,6 +1,7 @@
 //! STAR/MESSAGES: Messages from a Mac, over SSH, in a STAR terminal app.
 mod app;
 mod attach;
+mod audio;
 mod demo;
 mod draw;
 mod edit;

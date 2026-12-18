@@ -77,6 +77,8 @@ pub enum Update {
     Full(i64, Result<Full, String>),
     /// A video's original file, downloaded for playing in the viewer.
     Video(i64, Result<PathBuf, String>),
+    /// An audio attachment's original, ready to play.
+    Audio(i64, Result<PathBuf, String>),
     /// One line for the status bar.
     Note(String),
     /// Whether reactions can drive Messages on the Mac.
@@ -105,6 +107,8 @@ pub enum Media {
     LinkVideo { id: i64, url: String },
     /// Open a link's video in mpv, which streams it through yt-dlp.
     PlayLink { url: String },
+    /// Fetch an audio attachment's original to play it in its bubble.
+    Audio { id: i64 },
     /// Put a picture on this desktop's clipboard (Wayland).
     CopyImage { id: i64 },
     /// Copy the original file into ~/Downloads under its name.
@@ -190,6 +194,13 @@ fn media_loop(host: Option<String>, rx: Receiver<Media>, tx: Sender<Update>) {
                 match (&remote, &dir) {
                     (Some(remote), Some(dir)) => video_file(remote, dir, id, &tx),
                     _ => Err("the demo has no videos to play".into()),
+                },
+            ),
+            Media::Audio { id } => Update::Audio(
+                id,
+                match (&remote, &dir) {
+                    (Some(remote), Some(dir)) => original(remote, dir, id, "audio"),
+                    _ => Err("the demo has no audio to play".into()),
                 },
             ),
             Media::LinkVideo { id, url } => Update::Video(
@@ -382,6 +393,17 @@ pub fn helper(program: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
     cmd.env_remove("LD_LIBRARY_PATH");
     cmd
+}
+/// An attachment's original file, copied once into the cache as `{id}.{kind}`.
+fn original(remote: &Remote, dir: &std::path::Path, id: i64, kind: &str) -> Result<PathBuf, String> {
+    let path = dir.join(format!("{id}.{kind}"));
+    if !path.exists() {
+        let bytes = remote.raw(id).map_err(|e| format!("{e:#}"))?;
+        let part = dir.join(format!("{id}.{kind}.part"));
+        std::fs::write(&part, &bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
 }
 /// A video's original file, copied once into the cache.
 fn video_file(remote: &Remote, dir: &std::path::Path, id: i64, tx: &Sender<Update>) -> Result<PathBuf, String> {

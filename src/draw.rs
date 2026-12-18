@@ -380,6 +380,8 @@ enum Block {
         /// Has a picture: a photo, or a video's poster frame.
         image: bool,
         video: bool,
+        /// Plays in its bubble; `label` is then the name to show.
+        audio: bool,
         mine: bool,
         indent: bool,
         /// Logical size of a photo preview.
@@ -456,11 +458,13 @@ fn blocks(app: &App) -> Vec<Block> {
             ));
         }
         for a in &m.attachments {
+            let audio = a.is_audio() && a.id > 0;
             out.push(Block::Attachment {
                 id: a.id,
-                label: a.label(),
+                label: if audio { a.name.rsplit_once('.').map_or(a.name.as_str(), |(stem, _)| stem).to_string() } else { a.label() },
                 image: a.is_image() || a.is_video(),
                 video: a.is_video(),
+                audio,
                 mine,
                 indent,
                 size: photo_size(app, a.id),
@@ -1083,12 +1087,17 @@ fn with_grip(mut p: Paint) -> Option<Surface> {
 
 // ---------------------------------------------------------------- native: thread
 
+/// An audio player in its bubble.
+const AUDIO_W: f32 = 280.0;
+const AUDIO_H: f32 = 52.0;
+
 pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     app.hits.clear();
     app.bubbles.clear();
     app.texts.clear();
     app.link_hits.clear();
     app.cards.clear();
+    app.audio_hits.clear();
     app.tap_slots.clear();
     app.pick_slots.clear();
     app.picker_rect = [0.0; 4];
@@ -1138,6 +1147,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                 (gap, lines.len() as f32 * line_h + 14.0, lines)
             }
             Block::Attachment { image: true, size, .. } => (4.0, size.1, vec![]),
+            Block::Attachment { audio: true, .. } => (4.0, AUDIO_H, vec![]),
             Block::Attachment { .. } => (4.0, 40.0, vec![]),
             Block::Note(..) => (3.0, 15.0, vec![]),
             Block::Link { size, reactions, .. } => (if reactions.is_empty() { 4.0 } else { 14.0 }, size.1 + CARD_FOOT, vec![]),
@@ -1249,7 +1259,40 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     }
                 }
             }
-            Block::Attachment { id, label, image, video, mine, indent, size } => {
+            Block::Attachment { id, label, audio: true, mine, indent, .. } => {
+                let aw = AUDIO_W.min(max_bubble);
+                let ah = pl.h;
+                let ax = if *mine { w - pad - aw } else { pad + if *indent { 30.0 } else { 0.0 } };
+                if top + ah <= area_top {
+                    continue;
+                }
+                let y0 = top.max(area_top);
+                let (bx, by, bw) = (ax + 56.0, top + 34.0, aw - 56.0 - 86.0);
+                app.audio_hits.push((*id, [ax, y0, aw, top + ah - y0], [bx, by, bw, 4.0]));
+                p.cursor(ax, y0, aw, top + ah - y0, Cursor::Pointer);
+                p.fill(ax, top, aw, ah, pal().surface, 18.0);
+                let player = app.audio.as_ref().filter(|a| a.id == *id && !a.ended);
+                p.circle(ax + 10.0, top + 8.0, 36.0, pal().accent);
+                if player.is_some_and(|a| !a.paused) {
+                    p.fill(ax + 22.0, top + 19.0, 4.0, 14.0, pal().on_accent, 1.0);
+                    p.fill(ax + 30.0, top + 19.0, 4.0, 14.0, pal().on_accent, 1.0);
+                } else {
+                    p.centered(ax + 12.0, top + 16.0, 36.0, 20.0, "▶", pal().on_accent, 15.0, false);
+                }
+                p.text(bx, top + 9.0, aw - 56.0 - 14.0, 18.0, &p.fit(label, aw - 56.0 - 14.0, 12.0), pal().ink, 12.0, false);
+                let done = player.map_or(0.0, |a| if a.duration > 0.0 { (a.pos / a.duration).clamp(0.0, 1.0) } else { 0.0 });
+                p.fill(bx, by, bw, 4.0, pal().line, 2.0);
+                if done > 0.0 {
+                    p.fill(bx, by, (bw * done as f32).max(4.0), 4.0, pal().accent, 2.0);
+                }
+                let time = match player {
+                    Some(a) => format!("{} / {}", crate::audio::clock(a.pos), crate::audio::clock(a.duration)),
+                    None if app.audio_wanted == Some(*id) => "Loading…".into(),
+                    None => "Play".into(),
+                };
+                p.text(bx + bw + 10.0, top + 27.0, 76.0, 16.0, &time, pal().muted, 11.0, false);
+            }
+            Block::Attachment { id, label, image, video, mine, indent, size, .. } => {
                 let aw = if *image { size.0 } else { (p.tw(label, 12.0) + 30.0).min(max_bubble) };
                 let ah = pl.h;
                 let ax = if *mine { w - pad - aw } else { pad + if *indent { 30.0 } else { 0.0 } };
@@ -2320,6 +2363,7 @@ pub fn cell_chats(app: &mut App, buf: &mut Buffer) -> bool {
 pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
     app.hits.clear();
     app.cards.clear();
+    app.audio_hits.clear();
     clear(buf, pal().bg);
     let mut c = Cells { buf };
     let (w, h) = (c.w(), c.h());
@@ -2395,6 +2439,14 @@ pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
                 let avail = max_bubble.saturating_sub(if *indent { 3 } else { 0 });
                 (i32::from(*first && y > 0) , wrap(text, avail.saturating_sub(4) as usize))
             }
+            Block::Attachment { label, audio: true, id, .. } => {
+                let time = match app.audio.as_ref().filter(|a| a.id == *id && !a.ended) {
+                    Some(a) => format!("{} / {}", crate::audio::clock(a.pos), crate::audio::clock(a.duration)),
+                    None if app.audio_wanted == Some(*id) => "Loading…".into(),
+                    None => "Play".into(),
+                };
+                (0, vec![format!("{label} · {time}")])
+            }
             Block::Attachment { label, .. } => (0, vec![label.clone()]),
             Block::Note(t, ..) => (0, vec![t.clone()]),
             Block::Link { link, .. } => {
@@ -2461,14 +2513,19 @@ pub fn cell_thread(app: &mut App, buf: &mut Buffer) -> bool {
                         }
                     }
                 }
-                Block::Attachment { id, mine, indent, image, video, .. } => {
-                    let icon = if *video { "▶" } else if *image { "▣" } else { "▤" };
+                Block::Attachment { id, mine, indent, image, video, audio, .. } => {
+                    let playing = app.audio.as_ref().is_some_and(|a| a.id == *id && !a.ended && !a.paused);
+                    let icon = if *audio { if playing { "❚❚" } else { "♪" } } else if *video { "▶" } else if *image { "▣" } else { "▤" };
                     let label = format!("{icon} {line}");
                     let label = truncate(&label, max_bubble as usize);
                     let lw = width(&label) as u16 + 2;
                     let ax = if *mine { w.saturating_sub(lw + 4) } else { 2 + if *indent { 3 } else { 0 } };
                     if *image && *id > 0 {
                         app.hits.push((*id, *video, [f32::from(ax), f32::from(row), f32::from(lw + 2), 1.0]));
+                    }
+                    if *audio {
+                        let r = [f32::from(ax), f32::from(row), f32::from(lw + 2), 1.0];
+                        app.audio_hits.push((*id, r, [0.0; 4]));
                     }
                     c.put(ax, row, "▐", pal().surface, None, false);
                     c.bg(ax + 1, row, lw, pal().surface);

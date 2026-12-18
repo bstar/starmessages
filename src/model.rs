@@ -338,12 +338,18 @@ impl Attachment {
     pub fn is_video(&self) -> bool {
         self.mime.starts_with("video/")
     }
+    /// Music and voice messages; a voice message's .caf has no MIME type.
+    pub fn is_audio(&self) -> bool {
+        let ext = self.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        self.mime.starts_with("audio/")
+            || (self.mime.is_empty() && ["caf", "amr", "m4a", "mp3", "wav", "aac", "opus", "ogg", "flac", "aiff"].contains(&ext.as_str()))
+    }
     pub fn label(&self) -> String {
         let kind = if self.is_image() {
             "Photo"
         } else if self.mime.starts_with("video/") {
             "Video"
-        } else if self.mime.starts_with("audio/") {
+        } else if self.is_audio() {
             "Audio"
         } else {
             "File"
