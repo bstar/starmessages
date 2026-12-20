@@ -19,7 +19,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
 unicode-width = "0.2"
-starcore = { git = "https://github.com/bstar/starcore", tag = "v0.27.0", version = "0.27", default-features = false, features = ["terminal-graphics", "image", "media"] }
+starcore = { git = "https://github.com/bstar/starcore", rev = "fe3f1612c56c97874ea179897871cc9e2ffb8bc7", version = "0.27", default-features = false, features = ["terminal-graphics", "image", "media"] }
 emojis = "0.9.1"
 plist = { version = "1", default-features = false }
 
