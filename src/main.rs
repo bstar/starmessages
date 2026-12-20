@@ -437,6 +437,12 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os().any(|arg| arg == "--native-demo") {
+        #[cfg(feature = "native-demo")]
+        return app::native::run();
+        #[cfg(not(feature = "native-demo"))]
+        anyhow::bail!("Rebuild with --features native-demo to run the isolated native demo");
+    }
     alsa_plugins();
     vulkan_drivers();
     let first = std::env::args().nth(1);

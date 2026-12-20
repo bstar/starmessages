@@ -11,8 +11,10 @@ publish = false
 default = ["gpu-renderer"]
 # Paint frames on the GPU (Vello on wgpu), falling back to the CPU renderer.
 gpu-renderer = ["starcore/gpu-renderer"]
+native-demo = ["dep:eframe"]
 
 [dependencies]
+eframe = { version = "=0.37.0", optional = true, default-features = false, features = ["default_fonts", "wayland", "wgpu"] }
 anyhow = "1"
 jiff = "0.2.38"
 serde = { version = "1", features = ["derive"] }

@@ -290,9 +290,13 @@ pub struct App {
 
 impl App {
     pub fn new(host: Option<String>) -> Self {
+        let channels = worker::spawn(host.clone());
+        Self::with_channels(host, channels)
+    }
+
+    fn with_channels(host: Option<String>, channels: worker::Channels) -> Self {
         let demo = host.is_none();
-        let label = host.clone().unwrap_or_else(|| "demo".into());
-        let channels = worker::spawn(host);
+        let label = host.unwrap_or_else(|| "demo".into());
         Self {
             tx: channels.requests,
             previews: channels.previews,
@@ -2441,3 +2445,6 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod draft_tests;
+
+#[cfg(feature = "native-demo")]
+pub(crate) mod native;

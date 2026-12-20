@@ -22,7 +22,7 @@ fn at(days_ago: i64, hour: i8, minute: i8) -> i64 {
         .unwrap_or_else(|| Timestamp::now().as_second())
 }
 
-fn contacts() -> Contacts {
+pub(crate) fn contacts() -> Contacts {
     let mut c = Contacts::default();
     for (name, handle) in [
         ("Maya Chen", MAYA),
@@ -45,7 +45,7 @@ fn contacts() -> Contacts {
     c
 }
 
-fn chats() -> Vec<ChatRow> {
+pub(crate) fn chats() -> Vec<ChatRow> {
     let one = |id, handle: &str, svc: &str, date, preview: &str, me, unread| ChatRow {
         id,
         guid: format!("{svc};-;{handle}"),

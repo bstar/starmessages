@@ -10,7 +10,7 @@
         # linker would not record where it lives. Record it, so GPU rendering
         # works outside this shell too. The loader then finds the system's
         # own GPU driver.
-        gpuLibraries = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.vulkan-loader ];
+        gpuLibraries = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.vulkan-loader pkgs.wayland pkgs.libxkbcommon ];
         gpuRpath = pkgs.lib.makeLibraryPath gpuLibraries;
         # The system's own Vulkan drivers are built for its C library and
         # named without a path, so this Nix-built program cannot load them.

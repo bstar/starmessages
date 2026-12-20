@@ -50,6 +50,27 @@ through the rest and installs its agent. On the Mac, allow
 Files you send are copied to `~/Pictures/STAR Messages` on the Mac, where
 Messages may read them, and removed after two days.
 
+## Isolated native demo
+
+On Wayland, build and launch the fictional fixture with the project Nix shell.
+
+```sh
+nix develop -c cargo build --release --features native-demo
+target/release/starmessages --native-demo
+```
+
+Choose **A Split** or **B Thread** in the footer, or press Ctrl+L.
+A collapses below 761 logical pixels. Back or Escape returns to the list.
+Ctrl+K searches conversations, Alt+Up/Down changes threads, and Page Up/Down
+scrolls. Load older adds 50 synthetic messages above the reader. Pass
+`--reduced-motion` to disable the selection transition.
+
+The demo starts offline. Use + for a sample attachment and Shift+Enter for a
+line break. Click Offline to simulate reconnecting. Send simulates a missing
+acknowledgement. Check reconciles it locally before another send is possible.
+The voice control simulates time and seeking without audio. Drafts and media
+belong to this window. The fixture starts no Messages workers or SSH connection.
+
 ## Build and run
 
 ```sh
