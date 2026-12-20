@@ -1919,7 +1919,7 @@ fn new_message(p: &mut Paint, app: &mut App, w: f32, h: f32) {
 }
 
 pub fn native_footer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
-    let k = (f32::from(size[1]) / 24.0).max(0.5);
+    let k = (f32::from(size[1]) / 40.0).max(0.5);
     let mut p = Paint::new(size, k, pal().frame);
     let (w, h) = (p.w(), p.h());
     // One line, centred like the renderer badge seated at its right end.

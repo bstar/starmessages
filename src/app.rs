@@ -1371,7 +1371,7 @@ impl App {
                 "app",
                 vec![
                     custom("viewer").height(Size::fill(6)),
-                    custom("footer").height(Size::fixed(1)),
+                    custom("footer").footer(),
                 ],
             )
             .gap(0);
@@ -1425,7 +1425,7 @@ impl App {
         // The panes keep clear of the rounded corners; the footer runs below
         // them in the window's bottom margin, with room above its text.
         let workspace = if self.graphical { workspace.padding_pixels(crate::draw::WINDOW_PADDING) } else { workspace };
-        let root = Node::column("app", vec![workspace, custom("footer").height(Size::fixed(1))]).gap(0);
+        let root = Node::column("app", vec![workspace, custom("footer").footer()]).gap(0);
         let view = View::new(root);
         // Graphics draw the picker as a sheet over the thread.
         if let Some(files) = self.files.as_ref().filter(|_| !self.graphical) {
