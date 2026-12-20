@@ -318,7 +318,7 @@ impl App {
             }
             Pick::Emoji(e) => match p.target.clone() {
                 Target::Composer => {
-                    self.composer.insert(e);
+                    self.draft.editor.insert(e);
                     self.focus("composer");
                 }
                 Target::React(guid) => {
@@ -461,7 +461,7 @@ mod flow {
             app.intercept(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
         }
         app.intercept(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert_eq!(app.composer.text, "👍");
+        assert_eq!(app.draft.editor.text, "👍");
         assert!(app.picker.is_some(), "stays open for more");
         app.intercept(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.picker.is_none());

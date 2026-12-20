@@ -286,14 +286,14 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
     app.graphical = out.is_some();
     app.scroll = scroll;
     if let Some(text) = compose {
-        app.composer.insert(&text.replace("\\n", "\n"));
+        app.draft.editor.insert(&text.replace("\\n", "\n"));
         app.handle(Event::Focused("composer".into()));
     }
     // Files waiting to send, or a drag over the window.
     match overlay.as_deref() {
         Some("attach") => {
             for (name, bytes) in [("Itinerary.pdf", 184_000), ("Pasted image.png", 2_300_000), ("Notes.txt", 900)] {
-                app.attachments.push(attach::stage(&vec![0; bytes], name).map_err(anyhow::Error::msg)?);
+                app.draft.attachments.push(attach::stage(&vec![0; bytes], name).map_err(anyhow::Error::msg)?);
             }
             app.handle(Event::Focused("composer".into()));
         }

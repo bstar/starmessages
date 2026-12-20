@@ -124,6 +124,29 @@ pub struct Pending {
 /// How long a note stays in the footer.
 const STATUS_FOR: std::time::Duration = std::time::Duration::from_secs(8);
 
+#[derive(PartialEq, Eq, Hash)]
+enum DraftKey {
+    Chat(String),
+    // Keep the exact address until Messages creates a conversation.
+    New(String),
+}
+
+#[derive(Default)]
+pub struct Draft {
+    pub editor: Editor,
+    pub attachments: Vec<crate::attach::Outgoing>,
+    // A fresh identity after send/cancel, even for the same recipient.
+    id: u64,
+}
+
+type PasteResult = Result<Vec<(String, Vec<u8>)>, String>;
+
+struct PasteTarget {
+    draft: u64,
+    field: String,
+    files: bool,
+}
+
 pub struct App {
     tx: Sender<Request>,
     previews: Sender<Media>,
@@ -216,7 +239,10 @@ pub struct App {
     pub scroll: u32,
     pub searching: bool,
     pub query: String,
-    pub composer: Editor,
+    pub draft: Draft,
+    drafts: HashMap<DraftKey, Draft>,
+    next_draft: u64,
+    resume_new: Option<(String, String)>,
     /// Characters per composer row, from the last draw (sizes the box).
     pub composer_cols: usize,
     /// Native composer: text width and font size, in physical pixels.
@@ -227,9 +253,6 @@ pub struct App {
     pub recipient: Option<(String, String)>,
     pub sugg_sel: usize,
     pub pending: Vec<Pending>,
-    /// Files waiting in the composer, and the remove buttons as drawn
-    /// (composer-relative, logical units).
-    pub attachments: Vec<crate::attach::Outgoing>,
     /// The Add files picker, while it is open, and where it was last.
     pub files: Option<crate::files::Picker>,
     pub files_dir: Option<PathBuf>,
@@ -237,15 +260,17 @@ pub struct App {
     /// Files dragged over the window, and paste events with their reads.
     pub drops: starcore::terminal_graphics::drop_target::DropTarget,
     pub drop_hover: bool,
+    drop_target: Option<u64>,
+    paste_offer: Option<PasteTarget>,
+    paste_target: Option<PasteTarget>,
     clipboard: starcore::terminal_graphics::clipboard::Paste,
     /// Pasted text read through a paste event, to hand back as a paste.
     pub reinject: Option<String>,
-    /// A ctrl+v clipboard read in progress (see `paste_local`).
     /// The open right-click menu.
     pub menu: Option<crate::menu::Menu>,
     /// Pins changed in this app, saved in pins.json.
     pin_edits: model::PinEdits,
-    local_paste: Option<std::sync::mpsc::Receiver<Result<Vec<(String, Vec<u8>)>, String>>>,
+    local_pastes: Vec<(PasteTarget, Receiver<PasteResult>)>,
     next_local: u64,
     awaiting_new: Option<String>,
     pub status: String,
@@ -291,7 +316,6 @@ impl App {
             last_click: None,
             thread_area: None,
             composer_area: None,
-            attachments: vec![],
             files: None,
             files_dir: None,
             chip_hits: vec![],
@@ -299,7 +323,10 @@ impl App {
             drop_hover: false,
             clipboard: Default::default(),
             reinject: None,
-            local_paste: None,
+            local_pastes: vec![],
+            paste_offer: None,
+            paste_target: None,
+            drop_target: None,
             menu: None,
             pin_edits: if demo { model::PinEdits::default() } else { load_state("pins.json") },
             outbox: vec![],
@@ -350,7 +377,10 @@ impl App {
             scroll: 0,
             searching: false,
             query: String::new(),
-            composer: Editor::default(),
+            draft: Draft::default(),
+            drafts: HashMap::new(),
+            next_draft: 1,
+            resume_new: None,
             composer_cols: 60,
             composer_fit: None,
             composer_width: 0,
@@ -900,10 +930,76 @@ impl App {
         let key = self.convos[self.visible[next]].key.clone();
         self.open(&key);
     }
+    fn draft_key(&self) -> Option<DraftKey> {
+        if self.new_mode {
+            self.recipient.as_ref().map(|(_, handle)| DraftKey::New(handle.clone()))
+        } else {
+            self.thread_key.clone().map(DraftKey::Chat)
+        }
+    }
+
+    fn take_draft(&mut self) -> Draft {
+        let id = self.next_draft;
+        self.next_draft += 1;
+        self.chip_hits.clear();
+        self.drop_hover = false;
+        self.files = None;
+        self.picker = None;
+        self.menu = None;
+        self.reinject = None;
+        self.status.clear();
+        std::mem::replace(&mut self.draft, Draft { id, ..Draft::default() })
+    }
+
+    fn has_draft(&self) -> bool {
+        let id = self.draft.id;
+        !self.draft.editor.text.is_empty() || !self.draft.attachments.is_empty()
+            || self.drop_target == Some(id)
+            || self.paste_offer.iter().chain(&self.paste_target).any(|t| t.draft == id)
+            || self.local_pastes.iter().any(|(t, _)| t.draft == id)
+    }
+
+    fn switch_draft(&mut self, next: Option<DraftKey>) {
+        let current = self.draft_key();
+        if current == next {
+            return;
+        }
+        let keep = self.has_draft();
+        let old = self.take_draft();
+        if let Some(key) = current.filter(|_| keep) {
+            self.drafts.insert(key, old);
+        }
+        if let Some(saved) = next.and_then(|key| self.drafts.remove(&key)) {
+            self.draft = saved;
+        }
+    }
+
+    fn draft_mut(&mut self, id: u64) -> Option<&mut Draft> {
+        if self.draft.id == id {
+            Some(&mut self.draft)
+        } else {
+            self.drafts.values_mut().find(|d| d.id == id)
+        }
+    }
+
     pub fn open(&mut self, key: &str) {
         let Some(c) = self.convo(key).cloned() else {
             return;
         };
+        if self.awaiting_new.as_deref() == Some(key) {
+            // The handle became a chat. Keep the follow-up draft and its reads.
+            self.to_field.clear();
+            self.thread_key = None;
+        } else {
+            if self.new_mode {
+                self.resume_new = self.recipient.clone().filter(|_| self.has_draft());
+                if self.recipient.is_some() && self.resume_new.is_none() {
+                    self.to_field.clear();
+                }
+            }
+            self.switch_draft(Some(DraftKey::Chat(key.into())));
+        }
+        self.awaiting_new = None;
         self.selected = Some(key.into());
         self.new_mode = false;
         self.recipient = None;
@@ -932,9 +1028,19 @@ impl App {
     }
 
     fn start_new(&mut self) {
+        if self.new_mode {
+            if self.awaiting_new.is_none() {
+                self.focus("to");
+                return;
+            }
+            // New again while the previous send is awaiting its first chat.
+            self.to_field.clear();
+            self.awaiting_new = None;
+        }
+        let recipient = self.resume_new.take();
+        self.switch_draft(recipient.as_ref().map(|(_, handle)| DraftKey::New(handle.clone())));
         self.new_mode = true;
-        self.to_field.clear();
-        self.recipient = None;
+        self.recipient = recipient;
         self.sugg_sel = 0;
         self.selected = None;
         self.thread_key = None;
@@ -944,6 +1050,10 @@ impl App {
         self.focus("to");
     }
     fn cancel_new(&mut self) {
+        self.take_draft();
+        self.awaiting_new = None;
+        self.thread_key = None;
+        self.to_field.clear();
         self.new_mode = false;
         self.recipient = None;
         if let Some(c) = self.convos.first().map(|c| c.key.clone()) {
@@ -951,6 +1061,17 @@ impl App {
         }
         self.focus("chats");
     }
+    fn edit_recipient(&mut self, value: String) {
+        self.switch_draft(None);
+        self.awaiting_new = None;
+        self.thread_key = None;
+        self.thread.clear();
+        self.to_field = value;
+        self.recipient = None;
+        self.sugg_sel = 0;
+        self.touch();
+    }
+
     fn choose_recipient(&mut self) {
         let suggestions = self.suggestions();
         let (name, handle) = match suggestions.get(self.sugg_sel) {
@@ -968,19 +1089,27 @@ impl App {
         };
         let key = format!("h:{}", model::handle_key(&handle));
         if self.convo(&key).is_some() {
+            // Choosing an existing chat completes the address entry.
+            if self.recipient.is_none() {
+                self.to_field.clear();
+            }
             self.open(&key);
             self.focus("composer");
             return;
         }
+        if self.recipient.as_ref().is_some_and(|(_, old)| *old != handle) {
+            self.edit_recipient(name.clone());
+        }
+        self.switch_draft(Some(DraftKey::New(handle.clone())));
         self.to_field = name.clone();
         self.recipient = Some((name, handle));
         self.focus("composer");
     }
 
     fn send(&mut self) {
-        let text = self.composer.text.trim_end().to_string();
+        let text = self.draft.editor.text.trim_end().to_string();
         let text = if text.trim().is_empty() { String::new() } else { text };
-        if text.is_empty() && self.attachments.is_empty() {
+        if text.is_empty() && self.draft.attachments.is_empty() {
             return;
         }
         let (target, key) = if self.new_mode {
@@ -990,7 +1119,6 @@ impl App {
                 return;
             };
             let key = format!("h:{}", model::handle_key(&handle));
-            self.awaiting_new = Some(key.clone());
             (Target::Handle(handle), key)
         } else {
             let Some(c) = self.open_convo() else {
@@ -999,23 +1127,34 @@ impl App {
             (Target::Chat(c.send_guid.clone()), c.key.clone())
         };
         let local = self.next_local;
+        let files = self.draft.attachments.iter().map(|a| a.name.clone()).collect();
+        let request = Request::Send {
+            local,
+            target,
+            text: text.clone(),
+            files: self.draft.attachments.clone(),
+        };
+        if self.tx.send(request).is_err() {
+            self.status = "Not sent: worker unavailable".into();
+            self.touch();
+            return;
+        }
         self.next_local += 1;
         self.pending.push(Pending {
             local,
             key: key.clone(),
-            text: text.clone(),
+            text,
             date: jiff::Timestamp::now().as_second(),
             failed: false,
-            files: self.attachments.iter().map(|a| a.name.clone()).collect(),
+            files,
         });
         if self.new_mode {
+            self.awaiting_new = Some(key.clone());
             self.thread_key = Some(key);
             self.thread.clear();
         }
-        self.composer.clear();
-        let files = std::mem::take(&mut self.attachments);
+        self.take_draft();
         self.scroll = 0;
-        self.tx.send(Request::Send { local, target, text, files }).ok();
         self.touch();
     }
 
@@ -1057,10 +1196,6 @@ impl App {
                 model::order_pins(&mut self.convos, &self.pins, &self.pin_edits);
                 if let Some(key) = self.awaiting_new.clone() {
                     if self.convo(&key).is_some() {
-                        self.awaiting_new = None;
-                        self.new_mode = false;
-                        self.recipient = None;
-                        self.thread_key = None;
                         self.open(&key);
                     }
                 }
@@ -1090,6 +1225,9 @@ impl App {
                     // A local echo is done once the real row has arrived.
                     let thread = &self.thread;
                     self.pending.retain(|p| {
+                        if p.key != key {
+                            return true;
+                        }
                         let mine = || thread.iter().filter(|m| m.from_me && m.date >= p.date - 5);
                         let text = p.text.is_empty() || mine().any(|m| m.text() == p.text);
                         let files = mine().filter(|m| !m.attachments.is_empty()).count() >= p.files.len();
@@ -1101,8 +1239,10 @@ impl App {
                 if let Some(e) = error {
                     if let Some(p) = self.pending.iter_mut().find(|p| p.local == local) {
                         p.failed = true;
+                        if self.thread_key.as_ref() == Some(&p.key) {
+                            self.status = format!("Not sent: {e}");
+                        }
                     }
-                    self.status = format!("Not sent: {e}");
                 }
             }
             Update::Synced => {
@@ -1399,7 +1539,7 @@ impl App {
         main.push(custom("thread").height(Size::fill(3)));
         let lines = self.composer_rows().len().clamp(1, 6) as u16;
         // Graphics rows are 24 px: room for 18 px lines inside a padded pill.
-        let chips = !self.attachments.is_empty();
+        let chips = !self.draft.attachments.is_empty();
         let height = if self.graphical {
             (u32::from(lines) * 18 + 42 + if chips { 30 } else { 0 }).div_ceil(24) as u16
         } else {
@@ -1620,23 +1760,20 @@ impl App {
                 _ => {}
             },
             Event::Changed { id, value } => match id.0.as_str() {
-                "to" => {
-                    self.to_field = value;
-                    self.recipient = None;
-                    self.sugg_sel = 0;
-                    self.touch();
-                }
+                "to" if self.new_mode => self.edit_recipient(value),
                 _ => {}
             },
             Event::Submitted { id, value } => match id.0.as_str() {
-                "to" => {
-                    self.to_field = value;
+                "to" if self.new_mode => {
+                    if value != self.to_field {
+                        self.edit_recipient(value);
+                    }
                     self.choose_recipient();
                 }
                 _ => {}
             },
             Event::Cancelled { id } => match id.0.as_str() {
-                "to" => self.cancel_new(),
+                "to" if self.new_mode => self.cancel_new(),
                 _ => {}
             },
             _ => {}
@@ -1677,11 +1814,11 @@ impl App {
                 KeyCode::PageDown => self.scroll_by(-8),
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::F(_) => return false,
                 // Backspace in an empty field takes back the last file.
-                KeyCode::Backspace if self.composer.text.is_empty() && !self.attachments.is_empty() => {
-                    self.attachments.pop();
+                KeyCode::Backspace if self.draft.editor.text.is_empty() && !self.draft.attachments.is_empty() => {
+                    self.draft.attachments.pop();
                     self.touch();
                 }
-                _ => match self.composer.key(key) {
+                _ => match self.draft.editor.key(key) {
                     edit::Action::Pass => return false,
                     edit::Action::Send => self.send(),
                     edit::Action::Cancel => self.focus(if self.new_mode { "to" } else { "chats" }),
@@ -1714,10 +1851,10 @@ impl App {
             return false;
         }
         if let Some(paths) = crate::attach::paths_in(text).filter(|_| self.can_attach()) {
-            self.attach_paths(&paths, None);
+            self.attach_paths(self.draft.id, &paths, None);
             return true;
         }
-        self.composer.insert(text);
+        self.draft.editor.insert(text);
         self.touch();
         true
     }
@@ -1745,7 +1882,7 @@ impl App {
         match outcome {
             Some(Outcome::Send(paths)) => {
                 self.close_files();
-                self.attach_paths(&paths, None);
+                self.attach_paths(self.draft.id, &paths, None);
             }
             Some(Outcome::Close) => self.close_files(),
             _ => self.touch(),
@@ -1757,13 +1894,19 @@ impl App {
     }
 
     /// Add files to the composer, reporting any that cannot be sent.
-    pub fn attach_paths(&mut self, paths: &[PathBuf], hold: Option<Arc<dyn std::any::Any + Send + Sync>>) {
+    fn attach_paths(&mut self, id: u64, paths: &[PathBuf], hold: Option<Arc<dyn std::any::Any + Send + Sync>>) {
+        let Some(draft) = self.draft_mut(id) else {
+            return;
+        };
         let mut problems = vec![];
         for path in paths {
             match crate::attach::Outgoing::open(path, hold.clone()) {
-                Ok(file) => self.attachments.push(file),
+                Ok(file) => draft.attachments.push(file),
                 Err(e) => problems.push(e),
             }
+        }
+        if id != self.draft.id {
+            return;
         }
         self.status = match problems.len() {
             0 => String::new(),
@@ -1777,38 +1920,54 @@ impl App {
     /// One drag-and-drop message from the terminal.
     pub fn drop_input(&mut self, text: &str) -> bool {
         use starcore::terminal_graphics::drop_target::DropEvent;
-        let can = self.can_attach();
+        // A switch clears our highlight, even if CORE still holds the
+        // preceding drag position. Reject release over a different draft.
+        let can = self.can_attach() && (self.drops.hover().is_none() || self.drop_hover);
         let Some(event) = self.drops.input(text, |_, _| can) else {
             return false;
         };
         match event {
             DropEvent::Hover(at) => self.drop_hover = at.is_some(),
             DropEvent::Started => {
+                self.drop_target = Some(self.draft.id);
                 self.drop_hover = false;
                 self.status = "Reading the dropped files…".into();
             }
             DropEvent::Receiving { files } => {
-                self.status = format!("Receiving {files} file{}…", if files == 1 { "" } else { "s" });
+                if self.drop_target == Some(self.draft.id) {
+                    self.status = format!("Receiving {files} file{}…", if files == 1 { "" } else { "s" });
+                }
             }
             DropEvent::Files(files) => {
                 let paths = files.paths.clone();
                 let hold: Option<Arc<dyn std::any::Any + Send + Sync>> =
                     files.staged().then(|| Arc::new(files) as Arc<dyn std::any::Any + Send + Sync>);
-                self.attach_paths(&paths, hold);
+                if let Some(id) = self.drop_target.take() {
+                    self.attach_paths(id, &paths, hold);
+                }
             }
             DropEvent::Failed(e) => {
                 self.drop_hover = false;
-                self.status = format!("Drop failed: {e}");
+                if self.drop_target.take() == Some(self.draft.id) {
+                    self.status = format!("Drop failed: {e}");
+                }
             }
         }
         self.touch();
         true
     }
 
-    /// What a paste read off the clipboard, by MIME type: files and
-    /// pictures become attachments, text goes on as an ordinary paste.
-    fn pasted(&mut self, items: Vec<(String, Vec<u8>)>) {
+    fn paste_destination(&self) -> PasteTarget {
+        PasteTarget { draft: self.draft.id, field: self.focused.clone(), files: self.can_attach() }
+    }
+
+    /// Complete against the initiating draft, even when it is now offscreen.
+    fn pasted(&mut self, target: PasteTarget, items: Vec<(String, Vec<u8>)>) {
         use crate::attach;
+        let id = target.draft;
+        if self.draft_mut(id).is_none() {
+            return;
+        }
         const URIS: &str = "text/uri-list";
         let get = |pred: &dyn Fn(&str) -> bool| items.iter().find(|(m, d)| pred(m) && !d.is_empty()).map(|(m, d)| (m.as_str(), d.as_slice()));
         let uris = get(&|m| m == URIS);
@@ -1821,29 +1980,40 @@ impl App {
             let mut lines = list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).peekable();
             lines.peek().is_some() && lines.all(|l| l.starts_with("file://"))
         });
-        let stage = |app: &mut Self, (mime, bytes): (&str, &[u8])| {
+        if target.files {
+            if let Some(paths) = uris.and_then(|(_, d)| attach::paths_in(&String::from_utf8_lossy(d))) {
+                self.attach_paths(id, &paths, None);
+                return;
+            }
+        }
+        if let Some(text) = plain.filter(|t| !remote_files && !t.is_empty()) {
+            // A delayed paste must never be replayed into a different field.
+            if target.field == "composer" {
+                if let Some(paths) = attach::paths_in(&text).filter(|_| target.files) {
+                    self.attach_paths(id, &paths, None);
+                } else if let Some(draft) = self.draft_mut(id) {
+                    draft.editor.insert(&text);
+                }
+            } else if id == self.draft.id && self.focused == target.field {
+                self.reinject = Some(text);
+            }
+        } else if let Some((mime, bytes)) = image.filter(|_| target.files) {
             let name = format!("Pasted image.{}", attach::image_extension(mime));
             match attach::stage(bytes, &name) {
                 Ok(file) => {
-                    app.attachments.push(file);
-                    app.status.clear();
-                    app.focus("composer");
+                    if let Some(draft) = self.draft_mut(id) {
+                        draft.attachments.push(file);
+                    }
+                    if id == self.draft.id {
+                        self.status.clear();
+                        self.focus("composer");
+                    }
                 }
-                Err(e) => app.status = e,
+                Err(e) if id == self.draft.id => self.status = e,
+                Err(_) => {}
             }
-        };
-        if let Some(paths) = uris.and_then(|(_, d)| attach::paths_in(&String::from_utf8_lossy(d))) {
-            self.attach_paths(&paths, None);
-        } else if remote_files {
-            match image {
-                Some(image) => stage(self, image),
-                None => self.status = "Those files are on another computer: drag them into the window instead".into(),
-            }
-        } else if let Some(text) = plain.filter(|t| !t.is_empty()) {
-            // Text wins over a picture of it, as spreadsheets offer both.
-            self.reinject = Some(text);
-        } else if let Some(image) = image {
-            stage(self, image);
+        } else if remote_files && id == self.draft.id {
+            self.status = "Those files are on another computer: drag them into the window instead".into();
         }
     }
 
@@ -1859,23 +2029,39 @@ impl App {
         let files = self.can_attach();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(crate::attach::wl_clipboard(files)).ok());
-        self.local_paste = Some(rx);
+        let target = PasteTarget { field: "composer".into(), ..self.paste_destination() };
+        self.local_pastes.push((target, rx));
     }
 
-    /// One clipboard message from the terminal (paste events). Pasted files
-    /// and pictures become attachments; text is kept in `reinject` to be
-    /// pasted as usual.
+    /// A clipboard read spans both a MIME offer and its data response.
+    /// Only non-composer fields still need text reinjected through CORE.
     pub fn clipboard_input(&mut self, text: &str) -> bool {
         use crate::attach;
         use starcore::terminal_graphics::clipboard::PasteEvent;
         const URIS: &str = "text/uri-list";
+        // CORE reports Offered only at DONE. Bind the destination at the
+        // first frame, before focus or recipient can change mid-offer.
+        let header = text.split(';').next().unwrap_or_default();
+        let has = |field| header.split(':').any(|part| part == field);
+        if has("type=read") && !has("id=starpaste")
+            && (has("status=OK") || (has("status=DATA") && self.paste_offer.is_none()))
+        {
+            self.paste_offer = Some(self.paste_destination());
+        }
         let Some(event) = self.clipboard.input(text) else {
             return false;
         };
         match event {
             PasteEvent::Offered(types) => {
+                let Some(target) = self.paste_offer.take() else {
+                    return true;
+                };
+                // CORE uses a single read ID. Never overwrite a pending read.
+                if self.clipboard.busy() || self.draft_mut(target.draft).is_none() {
+                    return true;
+                }
                 let mut want = vec![];
-                if self.can_attach() {
+                if target.files {
                     if types.iter().any(|t| t == URIS) {
                         want.push(URIS);
                     }
@@ -1883,13 +2069,29 @@ impl App {
                 }
                 want.extend(attach::text_type(&types));
                 if want.is_empty() {
-                    self.status = "Nothing on the clipboard can be pasted here".into();
+                    if target.draft == self.draft.id {
+                        self.status = "Nothing on the clipboard can be pasted here".into();
+                    }
                 } else {
+                    self.paste_target = Some(target);
                     self.clipboard.read(&want);
                 }
             }
-            PasteEvent::Data(items) => self.pasted(items),
-            PasteEvent::Failed(e) => self.status = format!("Paste failed: {e}"),
+            PasteEvent::Data(items) => {
+                if let Some(target) = self.paste_target.take() {
+                    self.pasted(target, items);
+                }
+            }
+            PasteEvent::Failed(e) => {
+                let target = if has("id=starpaste") {
+                    self.paste_target.take()
+                } else {
+                    self.paste_offer.take()
+                };
+                if target.is_some_and(|t| t.draft == self.draft.id) {
+                    self.status = format!("Paste failed: {e}");
+                }
+            }
         }
         self.touch();
         true
@@ -1916,10 +2118,10 @@ impl App {
     /// The composer's text wrapped as it is drawn.
     pub fn composer_rows(&self) -> Vec<(usize, usize)> {
         match self.composer_fit {
-            Some((width, size)) => edit::rows_fit(&self.composer.text, |t| {
+            Some((width, size)) => edit::rows_fit(&self.draft.editor.text, |t| {
                 starcore::terminal_graphics::text::ui_sans_width(t, size, false) <= width
             }),
-            None => edit::rows(&self.composer.text, self.composer_cols),
+            None => edit::rows(&self.draft.editor.text, self.composer_cols),
         }
     }
     fn composer_pointer(&mut self, x: u16, y: u16) {
@@ -1928,8 +2130,8 @@ impl App {
         let right = f32::from(self.composer_width) / k;
         let (lx, ly) = (f32::from(x) / k, f32::from(y) / k);
         if let Some(i) = self.chip_hits.iter().position(|&[cx, cy, cw, ch]| lx >= cx && lx < cx + cw && ly >= cy && ly < cy + ch) {
-            if i < self.attachments.len() {
-                self.attachments.remove(i);
+            if i < self.draft.attachments.len() {
+                self.draft.attachments.remove(i);
                 self.touch();
             }
             return;
@@ -1968,17 +2170,21 @@ impl App {
             let [_, _, bw, bh] = self.viewer_box;
             v.host.set_bounds(bw as u32, bh as u32);
         }
-        if let Some(Ok(read)) = self.local_paste.as_ref().map(|rx| rx.try_recv()) {
-            self.local_paste = None;
-            match read {
-                Ok(items) => {
-                    self.pasted(items);
-                    // Only the composer reads ctrl+v, so text goes straight in.
-                    if let Some(text) = self.reinject.take() {
-                        self.paste(&text);
-                    }
+        let mut i = 0;
+        while i < self.local_pastes.len() {
+            let read = match self.local_pastes[i].1.try_recv() {
+                Ok(read) => read,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    i += 1;
+                    continue;
                 }
-                Err(e) => self.status = e,
+                Err(_) => Err("Clipboard read cancelled".into()),
+            };
+            let (target, _) = self.local_pastes.remove(i);
+            match read {
+                Ok(items) => self.pasted(target, items),
+                Err(e) if target.draft == self.draft.id => self.status = e,
+                Err(_) => {}
             }
             self.touch();
             changed = true;
@@ -2135,15 +2341,15 @@ pub(crate) mod tests {
     fn the_native_composer_wraps_by_measured_width() {
         use starcore::terminal_graphics::text::ui_sans_width;
         let mut app = demo();
-        app.composer.insert("iiiiiiiiii iiiiiiiiii iiiiiiiiii mmmmmmmmmm mmmmmmmmmm");
+        app.draft.editor.insert("iiiiiiiiii iiiiiiiiii iiiiiiiiii mmmmmmmmmm mmmmmmmmmm");
         app.composer_fit = Some((200.0, 13.0));
         let rows = app.composer_rows();
         assert!(rows.len() > 1);
         for &(a, b) in &rows {
-            assert!(ui_sans_width(app.composer.text[a..b].trim_end(), 13.0, false) <= 200.0);
+            assert!(ui_sans_width(app.draft.editor.text[a..b].trim_end(), 13.0, false) <= 200.0);
         }
         // Narrow letters share a row that wide ones would not.
-        assert!(app.composer.text[rows[0].0..rows[0].1].matches('i').count() > 20);
+        assert!(app.draft.editor.text[rows[0].0..rows[0].1].matches('i').count() > 20);
     }
 
     #[test]
@@ -2161,13 +2367,13 @@ pub(crate) mod tests {
         app.clipboard_input("type=read:status=OK:id=starpaste");
         app.clipboard_input(&format!("type=read:status=DATA:id=starpaste:mime={};{}", b64(b"image/png"), b64(b"\x89PNG")));
         app.clipboard_input("type=read:status=DONE:id=starpaste");
-        assert_eq!(app.attachments.len(), 1);
-        assert_eq!(app.attachments[0].name, "Pasted image.png");
-        let staged = app.attachments[0].path.clone();
+        assert_eq!(app.draft.attachments.len(), 1);
+        assert_eq!(app.draft.attachments[0].name, "Pasted image.png");
+        let staged = app.draft.attachments[0].path.clone();
 
-        app.composer.insert("look");
+        app.draft.editor.insert("look");
         app.send();
-        assert!(app.attachments.is_empty());
+        assert!(app.draft.attachments.is_empty());
         assert_eq!(app.pending_messages()[0].text(), "📎 Pasted image.png\nlook");
         wait(&mut app, |app| app.pending.is_empty());
         assert!(app.pending.is_empty(), "echo stayed");
@@ -2182,9 +2388,9 @@ pub(crate) mod tests {
         // What ctrl+v gets from wl-paste after a screenshot.
         let mut app = demo();
         app.focus("composer");
-        app.pasted(vec![("image/png".into(), b"\x89PNG\r\n".to_vec())]);
-        assert_eq!(app.attachments.len(), 1);
-        assert_eq!(app.attachments[0].name, "Pasted image.png");
+        app.pasted(app.paste_destination(), vec![("image/png".into(), b"\x89PNG\r\n".to_vec())]);
+        assert_eq!(app.draft.attachments.len(), 1);
+        assert_eq!(app.draft.attachments[0].name, "Pasted image.png");
         assert!(app.reinject.is_none());
     }
 
@@ -2199,17 +2405,17 @@ pub(crate) mod tests {
         app.clipboard_input(&format!("type=read:status=DATA:id=starpaste:mime={};{}", b64(b"text/plain"), b64(b"hi there")));
         app.clipboard_input("type=read:status=DONE:id=starpaste");
         assert_eq!(app.reinject.as_deref(), Some("hi there"));
-        assert!(app.attachments.is_empty());
+        assert!(app.draft.attachments.is_empty());
 
         let file = std::env::temp_dir().join(format!("starmessages-app-test-{}.txt", std::process::id()));
         std::fs::write(&file, b"x").unwrap();
         app.focused = "composer".into();
         assert!(app.paste(&format!("file://{}", file.display())));
-        assert_eq!(app.attachments.len(), 1);
-        assert!(app.composer.text.is_empty());
+        assert_eq!(app.draft.attachments.len(), 1);
+        assert!(app.draft.editor.text.is_empty());
         // Backspace in the empty field takes it back.
         app.intercept(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
-        assert!(app.attachments.is_empty());
+        assert!(app.draft.attachments.is_empty());
         std::fs::remove_file(file).ok();
     }
 
@@ -2227,8 +2433,11 @@ pub(crate) mod tests {
         let list = format!("file://{}\r\n", file.display());
         app.drop_input(&format!("t=r:x=1:i=1;{}", b64(list.as_bytes())));
         app.drop_input("t=r:x=1:i=1:m=0;");
-        assert_eq!(app.attachments.len(), 1, "status: {}", app.status);
-        assert_eq!(app.attachments[0].path, file);
+        assert_eq!(app.draft.attachments.len(), 1, "status: {}", app.status);
+        assert_eq!(app.draft.attachments[0].path, file);
         std::fs::remove_file(file).ok();
     }
 }
+
+#[cfg(test)]
+mod draft_tests;

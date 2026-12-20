@@ -1985,7 +1985,7 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let focused = app.focused == "composer";
     let (enabled, sms, placeholder) = composer_state(app);
     let _ = sms;
-    let chips = if app.attachments.is_empty() { 0.0 } else { 30.0 };
+    let chips = if app.draft.attachments.is_empty() { 0.0 } else { 30.0 };
     let [fx, fw] = field_span(w);
     let lines = app.composer_rows().len().clamp(1, 6) as f32;
     let fh = (lines * 18.0 + 16.0 + chips).min(h - 8.0);
@@ -2022,8 +2022,8 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let inner = fw - 54.0;
     app.composer_fit = Some((inner * k, p.px(13.0)));
     let rows = app.composer_rows();
-    let text = &app.composer.text;
-    let (row, byte) = edit::caret(&rows, text, app.composer.cursor);
+    let text = &app.draft.editor.text;
+    let (row, byte) = edit::caret(&rows, text, app.draft.editor.cursor);
     let line_h = 18.0;
     let visible = rows.len().clamp(1, 6);
     let first = row.saturating_sub(visible - 1);
@@ -2031,7 +2031,7 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let tx = fx + 14.0;
     let placeholder = if app.drop_hover {
         "Drop to add to the message"
-    } else if !app.attachments.is_empty() {
+    } else if !app.draft.attachments.is_empty() {
         "Add a message or send"
     } else {
         placeholder
@@ -2076,7 +2076,7 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
 
 /// "📎 name · size" for each file waiting to be sent.
 fn chip_labels(app: &App) -> Vec<String> {
-    app.attachments
+    app.draft.attachments
         .iter()
         .map(|a| format!("📎 {} · {}", truncate(&a.name, 24), crate::attach::size(a.bytes)))
         .collect()
@@ -2093,9 +2093,9 @@ pub fn cell_composer(app: &mut App, buf: &mut Buffer) -> bool {
     app.composer_cols = usize::from(inner);
     app.composer_fit = None;
     let rows = app.composer_rows();
-    let text = &app.composer.text;
-    let (row, byte) = edit::caret(&rows, text, app.composer.cursor);
-    let off = u16::from(!app.attachments.is_empty());
+    let text = &app.draft.editor.text;
+    let (row, byte) = edit::caret(&rows, text, app.draft.editor.cursor);
+    let off = u16::from(!app.draft.attachments.is_empty());
     let visible = usize::from(h.saturating_sub(2 + off)).clamp(1, rows.len().max(1));
     let first = row.saturating_sub(visible - 1);
     let fill = if focused || app.drop_hover { pal().selected } else { pal().surface };

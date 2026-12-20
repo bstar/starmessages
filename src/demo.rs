@@ -261,7 +261,19 @@ pub fn run(rx: Receiver<Request>, tx: Sender<Update>) {
                 rows.extend(sent.iter().filter(|(k, _)| *k == key).map(|(_, m)| m.clone()));
                 tx.send(Update::Thread(key, rows)).ok();
             }
-            Request::Send { local, text, files, .. } => {
+            Request::Send { local, target, text, files } => {
+                // A new recipient need not have an open thread. Echo only
+                // to the destination captured by the send request.
+                let key = match target {
+                    crate::mac::Target::Handle(handle) => format!("h:{}", crate::model::handle_key(&handle)),
+                    crate::mac::Target::Chat(guid) => {
+                        let Some(chat) = crate::model::merge(chats(), &contacts()).into_iter().find(|c| c.send_guid == guid) else {
+                            tx.send(Update::Sent { local, error: Some("Unknown demo chat".into()) }).ok();
+                            continue;
+                        };
+                        chat.key
+                    }
+                };
                 pause(300);
                 // As Messages does: each file is a message, then the text.
                 for file in &files {
@@ -269,18 +281,18 @@ pub fn run(rx: Receiver<Request>, tx: Sender<Update>) {
                     let mut m = msg(next_id, Timestamp::now().as_second(), None, "");
                     m.guid = format!("S{next_id}");
                     m.attachments.push(Attachment { id: 0, name: file.name.clone(), mime: String::new(), bytes: file.bytes });
-                    sent.push((open.clone(), m));
+                    sent.push((key.clone(), m));
                 }
                 if !text.is_empty() {
                     next_id += 1;
                     let mut m = msg(next_id, Timestamp::now().as_second(), None, &text);
                     m.guid = format!("S{next_id}");
-                    sent.push((open.clone(), m));
+                    sent.push((key.clone(), m));
                 }
                 tx.send(Update::Sent { local, error: None }).ok();
-                let mut rows = thread(&open);
-                rows.extend(sent.iter().filter(|(k, _)| *k == open).map(|(_, m)| m.clone()));
-                tx.send(Update::Thread(open.clone(), rows)).ok();
+                let mut rows = thread(&key);
+                rows.extend(sent.iter().filter(|(k, _)| *k == key).map(|(_, m)| m.clone()));
+                tx.send(Update::Thread(key.clone(), rows)).ok();
                 tx.send(Update::Synced).ok();
             }
             Request::Refresh => {

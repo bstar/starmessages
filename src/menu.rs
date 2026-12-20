@@ -170,7 +170,7 @@ impl App {
             let Some((lx, _)) = self.pane_local(Pane::Thread, x, y) else {
                 return false;
             };
-            let empty = self.composer.text.is_empty();
+            let empty = self.draft.editor.text.is_empty();
             let mut entries = vec![];
             if !empty {
                 entries.push(item("Copy Message", Act::CopyField));
@@ -339,10 +339,10 @@ impl App {
             Act::MarkRead(key) => self.set_read(&key, true),
             Act::MarkUnread(key) => self.set_read(&key, false),
             Act::CopyField => {
-                self.outbox.push(self.composer.text.clone());
+                self.outbox.push(self.draft.editor.text.clone());
                 self.status = "Copied".into();
             }
-            Act::ClearField => self.composer.clear(),
+            Act::ClearField => self.draft.editor.clear(),
             Act::Paste => {
                 self.focus("composer");
                 self.paste_local();
