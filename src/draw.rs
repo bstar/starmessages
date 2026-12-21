@@ -23,6 +23,7 @@ pub enum Look {
     Light,
     Dark,
     Kanagawa,
+    Dock,
 }
 
 impl Look {
@@ -32,6 +33,7 @@ impl Look {
             Look::Light => "light",
             Look::Dark => "dark",
             Look::Kanagawa => "kanagawa",
+            Look::Dock => "dock",
         }
     }
     pub fn label(self) -> &'static str {
@@ -39,6 +41,7 @@ impl Look {
             Look::Light => "Light",
             Look::Dark => "Dark",
             Look::Kanagawa => "Kanagawa",
+            Look::Dock => "Dock",
         }
     }
     pub fn parse(s: &str) -> Option<Look> {
@@ -52,6 +55,7 @@ impl Look {
             Look::Light => &LIGHT,
             Look::Dark => &DARK_LOOK,
             Look::Kanagawa => &KANAGAWA,
+            Look::Dock => &DOCK,
         }
     }
 }
@@ -189,14 +193,27 @@ const KANAGAWA: Palette = Palette {
     bold_mine: true,
 };
 
+mod dock;
+pub use dock::{DOCK_ROW, DOCK_TOP};
+
+const DOCK: Palette = Palette {
+    bg: "#16181a", frame: "#191c1e", sidebar: "#1e2124", surface: "#2c3034",
+    selected: "#272634", line: "#373e44", ink: "#e6e9ed", dim: "#a0acb6",
+    accent: "#c8afff", green: "#97e4d3", on_accent: "#16181a",
+    field: "#141618", field_focus: "#141618", tones: KANAGAWA.tones,
+    ..DARK_LOOK
+};
+
+// The panel look is launch-only, outside the standalone theme cycle.
+const LOOKS: [Look; 4] = [Look::Light, Look::Dark, Look::Kanagawa, Look::Dock];
 static LOOK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// Draw in `look` from now on.
 pub fn set_look(look: Look) {
-    let i = Look::ALL.iter().position(|l| *l == look).unwrap_or(0);
+    let i = LOOKS.iter().position(|l| *l == look).unwrap_or(0);
     LOOK.store(i as u8, std::sync::atomic::Ordering::Relaxed);
 }
 pub fn look() -> Look {
-    Look::ALL[usize::from(LOOK.load(std::sync::atomic::Ordering::Relaxed)) % Look::ALL.len()]
+    LOOKS[usize::from(LOOK.load(std::sync::atomic::Ordering::Relaxed))]
 }
 /// The palette being drawn.
 pub fn pal() -> &'static Palette {
@@ -707,6 +724,7 @@ struct Paint {
     s: Surface,
     k: f32,
     asset_bytes: usize,
+    rigid: bool,
 }
 impl Paint {
     fn new(size: [u16; 2], k: f32, background: &str) -> Self {
@@ -714,6 +732,7 @@ impl Paint {
             s: Surface::new(size[0].max(1), size[1].max(1), background.into()).with_ui_text().with_ui_sans(),
             k,
             asset_bytes: 0,
+            rigid: look() == Look::Dock,
         }
     }
     fn w(&self) -> f32 {
@@ -744,6 +763,10 @@ impl Paint {
         self.s.nodes.len() < 3900
     }
     fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, color: &str, radius: f32) {
+        self.shape(x, y, w, h, color, if self.rigid { 0.0 } else { radius });
+    }
+    // Bubble artwork keeps its silhouette independently of panel chrome.
+    fn shape(&mut self, x: f32, y: f32, w: f32, h: f32, color: &str, radius: f32) {
         if let (Some(r), true) = (self.rect(x, y, w, h), self.room()) {
             let radius = ((radius * self.k).round() as u16).min(r.width / 2).min(r.height / 2);
             self.s.fill(r, color, radius);
@@ -798,14 +821,14 @@ impl Paint {
         }
     }
     fn circle(&mut self, x: f32, y: f32, d: f32, color: &str) {
-        self.fill(x, y, d, d, color, d / 2.0);
+        self.shape(x, y, d, d, color, d / 2.0);
     }
     fn border(&mut self, x: f32, y: f32, w: f32, h: f32, color: &str, radius: f32) {
         if let (Some(r), true) = (self.full(x, y, w, h), self.room()) {
             self.s.nodes.push(Primitive::Border {
                 rect: r,
                 color: color.into(),
-                radius: (radius * self.k).round() as u16,
+                radius: if self.rigid { 0 } else { (radius * self.k).round() as u16 },
             });
         }
     }
@@ -939,6 +962,7 @@ impl Paint {
 // ---------------------------------------------------------------- native: sidebar
 
 pub fn native_chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {
+    if app.dock { return dock::chats(app, size); }
     app.scale = (f32::from(size[0]) / (f32::from(app.sidebar_cols) * 8.0)).max(0.5);
     app.sidebar_px = size;
     let mut p = Paint::new(size, app.scale, pal().frame);
@@ -1104,10 +1128,13 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = app.scale;
     let mut p = Paint::new(size, k, pal().frame);
     p.pane(pal().bg, [false, !app.new_mode, false, false]);
+    if app.dock && (app.new_mode || !app.connected || app.open_convo().is_none()) {
+        dock::header(&mut p, app, None);
+    }
     let (w, h) = (p.w(), p.h());
     p.cursor(0.0, 0.0, w, h, Cursor::Default);
     // The list's drag handle reaches a little way into the thread.
-    p.cursor(0.0, 0.0, GRIP_OUT, h, Cursor::ColumnResize);
+    if !app.dock { p.cursor(0.0, 0.0, GRIP_OUT, h, Cursor::ColumnResize); }
     if !app.connected {
         connecting(&mut p, app, w, h);
         return p.finish();
@@ -1158,7 +1185,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         y += height;
     }
     let content = y + 10.0;
-    let area_top = HEADER_H;
+    let area_top = if app.dock { 88.0 } else { HEADER_H };
     let area = h - area_top;
     let step = 36.0;
     let max_scroll = ((content - area) / step).ceil().max(0.0) as u32;
@@ -1209,7 +1236,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     if app.tapbar.as_ref().is_some_and(|t| t.guid == *guid) {
                         tapbar_at = Some((bx, top, bw, pl.h, *mine));
                     }
-                    p.fill(bx, top, bw, pl.h, &bg, 18.0);
+                    p.shape(bx, top, bw, pl.h, &bg, 18.0);
                     if *last {
                         let tx = if *mine { bx + bw - 13.0 } else { bx - 7.0 };
                         p.glyph(&mut app.budget, Glyph::Tail { mine: *mine }, tx, top + pl.h - 20.0, 20.0, 20.0, &bg, area_top);
@@ -1270,7 +1297,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                 let (bx, by, bw) = (ax + 56.0, top + 34.0, aw - 56.0 - 86.0);
                 app.audio_hits.push((*id, [ax, y0, aw, top + ah - y0], [bx, by, bw, 4.0]));
                 p.cursor(ax, y0, aw, top + ah - y0, Cursor::Pointer);
-                p.fill(ax, top, aw, ah, pal().surface, 18.0);
+                p.shape(ax, top, aw, ah, pal().surface, 18.0);
                 let player = app.audio.as_ref().filter(|a| a.id == *id && !a.ended);
                 p.circle(ax + 10.0, top + 8.0, 36.0, pal().accent);
                 if player.is_some_and(|a| !a.paused) {
@@ -1330,7 +1357,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                 }
                 let label = &label;
                 if top >= area_top - ah + 20.0 {
-                    p.fill(ax, top, aw, ah, pal().surface, 18.0);
+                    p.shape(ax, top, aw, ah, pal().surface, 18.0);
                     if *image {
                         p.border(ax + aw / 2.0 - 11.0, top + 40.0, 22.0, 18.0, pal().muted, 4.0);
                         p.circle(ax + aw / 2.0 - 5.0, top + 45.0, 5.0, pal().muted);
@@ -1368,7 +1395,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
                     tapbar_at = Some((cx, top, cw, ch, *mine));
                 }
                 p.cursor(cx, y0, cw, top + ch - y0, Cursor::Pointer);
-                p.fill(cx, top, cw, ch, pal().surface, 18.0);
+                p.shape(cx, top, cw, ch, pal().surface, 18.0);
                 if let Some(id) = link.image.filter(|_| ih > 0.0) {
                     app.want_image(id, false);
                     let ready = match app.images.get(&id) {
@@ -1413,7 +1440,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         p.fill(w / 2.0 - bw / 2.0, h - 30.0, bw, 22.0, pal().selected, 11.0);
         p.centered(w / 2.0 - bw / 2.0, h - 28.0, bw, 18.0, label, pal().ink, 11.0, false);
     }
-    thread_header(&mut p, app, &convo, w);
+    if app.dock { dock::header(&mut p, app, Some(&convo)); } else { thread_header(&mut p, app, &convo, w); }
     if let Some(at) = tapbar_at {
         draw_tapbar(&mut p, app, at, w, h);
     }
@@ -1537,7 +1564,7 @@ fn draw_files(p: &mut Paint, app: &mut App, w: f32, h: f32) {
             p.fill(ix, ty + 3.0, 8.0, 4.0, ink(pal().accent), 1.5);
             p.fill(ix, ty + 5.0, 18.0, 12.0, ink(pal().accent), 2.5);
         } else if f.is_marked(*row) {
-            p.circle(ix, ty, 18.0, if on && solid { pal().sel_ink } else { pal().accent });
+            p.fill(ix, ty, 18.0, 18.0, if on && solid { pal().sel_ink } else { pal().accent }, 9.0);
             p.centered(ix, ty, 18.0, 18.0, "✓", if on && solid { pal().accent } else { pal().on_accent }, 12.0, true);
         } else {
             p.border(ix, ty, 18.0, 18.0, ink(pal().dim), 9.0);
@@ -1589,8 +1616,8 @@ fn reaction_pill(p: &mut Paint, budget: &mut SkinBudget, reactions: &[(String, b
     let ry = top - 12.0;
     let my = reactions.iter().any(|(_, m)| *m);
     let (tint, ink) = if my { (pal().accent, pal().on_accent) } else { (pal().surface, pal().dim) };
-    p.fill(rx - 2.0, ry - 2.0, rw + 4.0, d + 4.0, pal().bg, d / 2.0 + 2.0);
-    p.fill(rx, ry, rw, d, tint, d / 2.0);
+    p.shape(rx - 2.0, ry - 2.0, rw + 4.0, d + 4.0, pal().bg, d / 2.0 + 2.0);
+    p.shape(rx, ry, rw, d, tint, d / 2.0);
     let hearts = shown.iter().all(|e| e.trim_end_matches('\u{fe0f}') == "❤");
     if hearts && shown.len() == 1 {
         p.glyph(budget, Glyph::Heart, rx + 6.5, ry + 6.5, 13.0, 13.0, ink, 0.0);
@@ -1618,7 +1645,7 @@ fn draw_tapbar(p: &mut Paint, app: &mut App, (bx, top, bw, bh, mine): (f32, f32,
         let sx = tx + pad + i as f32 * cell;
         let chosen = matches!(&slot, crate::react::Slot::React(r) if Some(r) == current.as_ref());
         if chosen {
-            p.circle(sx + 2.0, ty + 6.0, cell - 4.0, pal().accent);
+            p.fill(sx + 2.0, ty + 6.0, cell - 4.0, cell - 4.0, pal().accent, (cell - 4.0) / 2.0);
         }
         let (label, size) = match &slot {
             crate::react::Slot::React(r) => (r.shown().to_string(), 17.0),
@@ -1632,7 +1659,7 @@ fn draw_tapbar(p: &mut Paint, app: &mut App, (bx, top, bw, bh, mine): (f32, f32,
     if let Some(crate::model::React::Emoji(e)) = &current {
         let sx = tx + pad + 6.0 * cell;
         p.fill(sx + 2.0, ty + 6.0, cell - 4.0, cell - 4.0, pal().bg, (cell - 4.0) / 2.0);
-        p.circle(sx + 2.0, ty + 6.0, cell - 4.0, pal().accent);
+        p.fill(sx + 2.0, ty + 6.0, cell - 4.0, cell - 4.0, pal().accent, (cell - 4.0) / 2.0);
         p.centered(sx, ty + 10.0, cell, 24.0, e, pal().high, 17.0, false);
     }
 }
@@ -1732,6 +1759,7 @@ fn field_span(w: f32) -> [f32; 2] {
     let fx = COMPOSER_PAD + PLUS_D + 10.0;
     [fx, (w - fx - COMPOSER_PAD).max(60.0)]
 }
+pub const SEND_W: f32 = 36.0;
 const COMPOSER_PAD: f32 = 16.0;
 const PLUS_D: f32 = 30.0;
 /// The + button's right edge: clicks left of it are on the button.
@@ -1846,7 +1874,7 @@ pub fn native_viewer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
 fn connecting(p: &mut Paint, app: &App, w: f32, h: f32) {
     let cw = 420.0_f32.min(w - 40.0);
     let x = (w - cw) / 2.0;
-    let y = (h / 2.0 - 120.0).max(20.0);
+    let y = (h / 2.0 - 120.0).max(if app.dock { 44.0 } else { 20.0 });
     let title = "Connecting to your Mac";
     p.text(x, y, cw, 22.0, title, pal().high, 16.0, true);
     let host = if app.demo { "demo data".to_string() } else { format!("ssh {}", app.host) };
@@ -1881,7 +1909,7 @@ fn connecting(p: &mut Paint, app: &App, w: f32, h: f32) {
 
 fn new_message(p: &mut Paint, app: &mut App, w: f32, h: f32) {
     let suggestions = app.suggestions();
-    let mut y = 10.0;
+    let mut y = if app.dock { 42.0 } else { 10.0 };
     if let Some((name, handle)) = &app.recipient {
         p.text(20.0, y, w - 40.0, 20.0, &format!("To {name} · {}", model::pretty_handle(handle)), pal().high, 13.0, true);
         p.text(20.0, y + 22.0, w - 40.0, 18.0, "Write your message below and press Enter to send.", pal().dim, 12.0, false);
@@ -1922,6 +1950,7 @@ pub fn native_footer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = (f32::from(size[1]) / 40.0).max(0.5);
     let mut p = Paint::new(size, k, pal().frame);
     let (w, h) = (p.w(), p.h());
+    if app.dock { return dock::footer(p, app); }
     // One line, centred like the renderer badge seated at its right end.
     let ty = (h - 16.0) / 2.0;
     let left = 20.0;
@@ -1979,9 +2008,11 @@ fn composer_state(app: &App) -> (bool, bool, &'static str) {
 pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = app.scale;
     let mut p = Paint::new(size, k, pal().frame);
-    p.pane(pal().bg, [false, false, true, false]);
+    p.pane(if app.dock { pal().sidebar } else { pal().bg }, [false, false, true, false]);
+    if app.dock { p.fill(0.0, 0.0, p.w(), 1.0, pal().line, 0.0); }
     let (w, h) = (p.w(), p.h());
     app.composer_width = size[0];
+    let w = if app.dock { w - SEND_W } else { w };
     let focused = app.focused == "composer";
     let (enabled, sms, placeholder) = composer_state(app);
     let _ = sms;
@@ -2029,12 +2060,14 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let first = row.saturating_sub(visible - 1);
     let top = fy + chips + (fh - chips - visible as f32 * line_h) / 2.0;
     let tx = fx + 14.0;
+    let prompt = app.open_convo().filter(|_| app.dock && enabled)
+        .map(|c| format!("Message {}", c.title.split_whitespace().next().unwrap_or("")));
     let placeholder = if app.drop_hover {
         "Drop to add to the message"
     } else if !app.draft.attachments.is_empty() {
         "Add a message or send"
     } else {
-        placeholder
+        prompt.as_deref().unwrap_or(placeholder)
     };
     if text.is_empty() {
         p.text(tx, top, inner, line_h, placeholder, pal().dim, 13.0, false);
@@ -2060,17 +2093,24 @@ pub fn native_composer(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let open = app.picker.as_ref().is_some_and(|p| p.target == crate::react::Target::Composer);
     // Centered on one line; on several it stays by the last.
     let mid = fy + fh - (fh / 2.0).min(18.0);
+    if app.dock {
+        let rect = [w - 10.0, mid - 16.0, 32.0, 32.0];
+        let ready = app.dock_send_button(rect);
+        let [x, y, bw, bh] = rect;
+        p.centered(x, y + 5.0, bw, 22.0, "↑", if ready { pal().accent } else { pal().dim }, 18.0, true);
+        p.cursor(x, y, bw, bh, if ready { Cursor::Pointer } else { Cursor::NotAllowed });
+    }
     if open {
-        p.circle(ex + 3.0, mid - 14.0, 28.0, pal().selected);
+        p.fill(ex + 3.0, mid - 14.0, 28.0, 28.0, pal().selected, 14.0);
     }
     p.glyph(&mut app.budget, Glyph::Smiley, ex + (ew - 18.0) / 2.0, mid - 9.0, 18.0, 18.0, pal().dim, 0.0);
     p.cursor(ex, 0.0, ew, h, Cursor::Pointer);
     // +: choose files to send (STAR/FOLD lists the folders).
     let py = fy + fh - (fh / 2.0).min(17.0) - PLUS_D / 2.0;
-    p.circle(COMPOSER_PAD, py, PLUS_D, pal().line);
+    p.fill(COMPOSER_PAD, py, PLUS_D, PLUS_D, pal().line, PLUS_D / 2.0);
     p.glyph(&mut app.budget, Glyph::Plus, COMPOSER_PAD + 7.0, py + 7.0, 16.0, 16.0, pal().dim, 0.0);
     p.cursor(0.0, 0.0, PLUS_RIGHT, h, if enabled { Cursor::Pointer } else { Cursor::Default });
-    p.cursor(0.0, 0.0, GRIP_OUT, h, Cursor::ColumnResize);
+    if !app.dock { p.cursor(0.0, 0.0, GRIP_OUT, h, Cursor::ColumnResize); }
     p.finish()
 }
 

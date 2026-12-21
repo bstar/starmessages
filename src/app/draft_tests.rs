@@ -367,3 +367,69 @@ fn new_again_while_sending_does_not_reuse_the_previous_address() {
     }]));
     assert!(app.new_mode && app.thread_key.is_none());
 }
+
+#[test]
+fn dock_filter_fold_and_send_use_the_visible_draft() {
+    let (mut app, rx) = fixture();
+    app.dock = true;
+    app.graphical = true;
+    app.sidebar_px = [500, 264];
+    app.composer_width = 500;
+    app.scroll = 3;
+    app.draft.editor.insert("A🍜");
+    app.draft.editor.cursor = 1;
+    app.pasted(app.paste_destination(), image());
+    let hit = [454.0, 20.0, 32.0, 32.0];
+    assert!(app.dock_send_button(hit));
+    app.chats_pointer(20, 15);
+    assert!(app.folded && app.convo_at(14.0, 89.0).is_none());
+    assert_eq!(app.scroll, 3);
+    assert!(app.intercept(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)));
+    assert!(!app.folded && app.searching);
+    let name = app.convo(B).unwrap().title.clone();
+    for c in name.chars() {
+        app.chats_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    assert_eq!(app.thread_key.as_deref(), Some(A));
+    assert_eq!(app.convo_at(40.0, 90.0).as_deref(), Some(B));
+    app.chats_pointer(40, 90);
+    assert_eq!(app.thread_key.as_deref(), Some(B));
+    assert!(app.draft.attachments.is_empty());
+    app.draft.editor.insert("B");
+    app.composer_pointer(465, 30);
+    assert!(!rx.try_iter().any(|r| matches!(r, Request::Send { .. })));
+    app.open(A);
+    assert_eq!(app.scroll, 3);
+    assert_eq!(app.draft.editor.cursor, 1);
+    assert_eq!(app.draft.attachments.len(), 1);
+    assert!(app.dock_send_button(hit));
+    app.composer_pointer(465, 30);
+    app.composer_pointer(465, 30);
+    let sends: Vec<_> = rx.try_iter().filter_map(|r| match r {
+        Request::Send { target: Target::Chat(guid), text, files, .. } => Some((guid, text, files.len())),
+        _ => None,
+    }).collect();
+    assert_eq!(sends, [(app.convo(A).unwrap().send_guid.clone(), "A🍜".into(), 1)]);
+}
+
+#[test]
+fn dock_unread_filter_and_header_navigation_use_list_order() {
+    let (mut app, _rx) = fixture();
+    app.dock = true;
+    app.graphical = true;
+    app.sidebar_px = [500, 264];
+    app.thread_area = Some([8, 8, 500, 540]);
+    app.set_read(B, false);
+    app.chats_pointer(430, 55);
+    assert!(app.unread_only);
+    assert!(app.visible.iter().all(|&i| app.unread(&app.convos[i]) > 0));
+    app.open(B);
+    assert!(app.selected_index().is_none());
+    app.handle(Event::Command("unread".into()));
+    let key = app.convos[app.visible[0]].key.clone();
+    app.open(&key);
+    app.thread_pointer(481, 50);
+    assert_eq!(app.selected_index(), Some(1));
+    app.thread_pointer(440, 50);
+    assert_eq!(app.selected_index(), Some(0));
+}

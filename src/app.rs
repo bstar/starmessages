@@ -199,6 +199,11 @@ pub struct App {
     pub can_video: bool,
     local_media: bool,
     media_out: Vec<starcore::terminal_graphics::protocol::ServerMessage>,
+    pub dock: bool,
+    dock_scroll: HashMap<String, u32>,
+    dock_send: Option<(u64, [f32; 4])>,
+    pub folded: bool,
+    pub unread_only: bool,
     pub sidebar_cols: u16,
     /// Light, dark or Kanagawa, kept between runs.
     pub look: crate::draw::Look,
@@ -345,6 +350,11 @@ impl App {
             can_video: false,
             local_media: false,
             media_out: vec![],
+            dock: false,
+            dock_scroll: HashMap::new(),
+            dock_send: None,
+            folded: false,
+            unread_only: false,
             sidebar_cols: if demo { SIDEBAR_DEFAULT } else { load_sidebar() },
             look: {
                 let look = if demo { crate::draw::look() } else { load_look() };
@@ -418,6 +428,29 @@ impl App {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
+    pub fn with_dock(mut self, dock: bool) -> Self {
+        if dock {
+            self.dock = true;
+            self.look = crate::draw::Look::Dock;
+            crate::draw::set_look(self.look);
+        }
+        self
+    }
+
+    fn toggle_list(&mut self) {
+        self.folded = !self.folded;
+        self.searching = false;
+        self.touch();
+    }
+
+    fn toggle_unread(&mut self) {
+        self.folded = false;
+        self.unread_only = !self.unread_only;
+        self.list_top = 0;
+        self.refilter();
+        self.touch();
+    }
+
     pub fn open_first(&mut self) {
         if let Some(c) = self.convos.iter().max_by_key(|c| c.date).cloned() {
             self.open(&c.key);
@@ -669,6 +702,12 @@ impl App {
     fn thread_pointer(&mut self, x: u16, y: u16) {
         let k = if self.graphical { self.scale.max(0.1) } else { 1.0 };
         let (px, py) = (f32::from(x) / k, f32::from(y) / k);
+        let width = self.thread_area.map_or(0.0, |area| f32::from(area[2]) / k);
+        if self.dock && self.graphical && !self.new_mode && self.open_convo().is_some()
+            && (32.0..88.0).contains(&py) && px >= width - 80.0 {
+            self.move_selection(if px < width - 40.0 { -1 } else { 1 });
+            return;
+        }
         let inside = |[hx, hy, hw, hh]: [f32; 4]| px >= hx && px < hx + hw && py >= hy && py < hy + hh;
         if let Some((id, _, bar)) = self.audio_hits.iter().find(|h| inside(h.1)).copied() {
             match &mut self.audio {
@@ -717,7 +756,7 @@ impl App {
     /// same strip, inside each view, so the pointer agrees with the drag.
     pub fn handle_zone(&self) -> Option<[u16; 4]> {
         let [ax, ay, aw, ah] = self.chats_area?;
-        if self.viewer.is_some() || aw == 0 {
+        if self.dock || self.viewer.is_some() || aw == 0 {
             return None;
         }
         let right = ax + aw;
@@ -741,6 +780,15 @@ impl App {
         }
         if !self.dragging && (self.menu_mouse(event) || self.reaction_mouse(event) || self.select_mouse(event)) {
             return true;
+        }
+        // Folding the rack should not move keyboard focus out of a draft.
+        if self.dock && self.graphical && !self.help && event.kind == MouseEventKind::Down(MouseButton::Left) {
+            if let Some([x, y, w, h]) = self.chats_area {
+                if event.column.wrapping_sub(x) < w && event.row.wrapping_sub(y) < h.min(32) {
+                    self.toggle_list();
+                    return true;
+                }
+            }
         }
         let (Some([ax, _, aw, _]), Some([hx, hy, hw, hh])) = (self.chats_area, self.handle_zone()) else {
             return false;
@@ -887,6 +935,7 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, c)| {
+                if self.unread_only && self.unread(c) == 0 { return false; }
                 q.is_empty()
                     || c.title.to_lowercase().contains(&q)
                     || c.preview.to_lowercase().contains(&q)
@@ -906,12 +955,12 @@ impl App {
     /// pins, in graphics and while not searching. `list_top` counts from
     /// the first row after them.
     pub fn pins_shown(&self) -> usize {
-        if !self.graphical || !self.query.trim().is_empty() {
+        if self.dock || !self.graphical || !self.query.trim().is_empty() {
             return 0;
         }
         self.visible.iter().take(crate::draw::MAX_PINS).take_while(|&&i| self.convos[i].pinned).count()
     }
-    fn keep_selection_visible(&mut self) {
+    pub(crate) fn keep_selection_visible(&mut self) {
         let rows = self.list_rows.max(1);
         let start = self.pins_shown();
         if let Some(i) = self.selected_index().and_then(|i| i.checked_sub(start)) {
@@ -946,6 +995,7 @@ impl App {
         let id = self.next_draft;
         self.next_draft += 1;
         self.chip_hits.clear();
+        self.dock_send = None;
         self.drop_hover = false;
         self.files = None;
         self.picker = None;
@@ -967,6 +1017,11 @@ impl App {
         let current = self.draft_key();
         if current == next {
             return;
+        }
+        if self.dock {
+            if let Some(DraftKey::Chat(key)) = &current {
+                if self.scroll > 0 { self.dock_scroll.insert(key.clone(), self.scroll); }
+            }
         }
         let keep = self.has_draft();
         let old = self.take_draft();
@@ -1014,11 +1069,11 @@ impl App {
             self.audio = None;
             self.audio_wanted = None;
             self.thread_loading = true;
-            self.scroll = 0;
+            self.scroll = self.dock_scroll.remove(key).unwrap_or(0);
             self.tx.send(Request::Open(key.into(), c.chat_ids.clone())).ok();
         }
         self.mark_seen(&c);
-        self.keep_selection_visible();
+        if self.unread_only { self.refilter(); } else { self.keep_selection_visible(); }
         self.touch();
     }
     fn mark_seen(&mut self, c: &Convo) {
@@ -1316,6 +1371,10 @@ impl App {
         let plain = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if self.dock && self.graphical && self.folded && key.code == KeyCode::Enter {
+            self.toggle_list();
+            return;
+        }
         if self.searching {
             match key.code {
                 KeyCode::Esc => {
@@ -1343,6 +1402,11 @@ impl App {
                 KeyCode::Char(c) if plain => {
                     self.query.push(c);
                     self.refilter();
+                    if self.dock {
+                        self.list_top = 0;
+                        self.touch();
+                        return;
+                    }
                     if let Some(&first) = self.visible.first() {
                         let key = self.convos[first].key.clone();
                         self.open(&key);
@@ -1366,6 +1430,7 @@ impl App {
                 }
             }
             KeyCode::Char('/') => {
+                self.folded = false;
                 self.searching = true;
                 self.touch();
             }
@@ -1404,6 +1469,7 @@ impl App {
     }
     /// The renderer clamps scrolling once it knows how tall the thread is.
     pub fn clamp_scroll(&mut self, max: u32) {
+        if self.dock && self.thread_loading { return; }
         if self.scroll > max {
             self.scroll = max;
         }
@@ -1411,6 +1477,12 @@ impl App {
 
     /// The conversation under a point in the list's logical pixels.
     pub fn convo_at(&self, px: f32, py: f32) -> Option<String> {
+        if self.dock && self.graphical {
+            if self.folded || py < crate::draw::DOCK_TOP { return None; }
+            let row = ((py - crate::draw::DOCK_TOP) / crate::draw::DOCK_ROW) as usize;
+            if row >= self.list_rows { return None; }
+            return self.visible.get(self.list_top + row).map(|&i| self.convos[i].key.clone());
+        }
         let width = f32::from(self.sidebar_px[0]) / self.scale.max(0.1);
         let pins = self.pins_shown();
         let top = crate::draw::list_top(pins);
@@ -1442,6 +1514,7 @@ impl App {
         if !self.demo {
             save_seen(&self.seen);
         }
+        if self.unread_only { self.refilter(); }
         self.touch();
     }
     /// A job for the media worker.
@@ -1461,6 +1534,25 @@ impl App {
         } else {
             f32::from(self.sidebar_px[0])
         };
+        if self.dock && self.graphical {
+            if self.folded || py < 32.0 {
+                self.toggle_list();
+            } else if py < crate::draw::DOCK_TOP {
+                if px >= width - 36.0 {
+                    self.start_new();
+                } else if px >= width - 104.0 {
+                    self.toggle_unread();
+                } else {
+                    self.searching = true;
+                    self.focus("chats");
+                }
+            } else if let Some(key) = self.convo_at(px, py) {
+                self.searching = false;
+                self.open(&key);
+                self.focus("chats");
+            }
+            return;
+        }
         let pins = self.pins_shown();
         let (search, top, row) = if self.graphical {
             (crate::draw::SEARCH_BOTTOM, crate::draw::list_top(pins), crate::draw::ROW_H)
@@ -1540,7 +1632,8 @@ impl App {
                 .padding_pixels(10),
             );
         }
-        main.push(custom("thread").height(Size::fill(3)));
+        let thread = if self.dock && self.graphical { Size::fill(6).grow(3) } else { Size::fill(3) };
+        main.push(custom("thread").height(thread));
         let lines = self.composer_rows().len().clamp(1, 6) as u16;
         // Graphics rows are 24 px: room for 18 px lines inside a padded pill.
         let chips = !self.draft.attachments.is_empty();
@@ -1554,21 +1647,34 @@ impl App {
             .height(Size::fixed(height))
             .enabled(self.connected && (self.thread_key.is_some() || self.recipient.is_some())),
         );
-        let workspace = Node::row(
-            "workspace",
-            vec![
-                sidebar,
-                Node::column("main", main)
-                    .width(Size::fill(30))
-                    .gap(0),
-            ],
-        )
-        // One window: the list and the thread meet at a hairline.
-        .gap(if self.graphical { 0 } else { 1 })
-        .height(Size::fill(6));
-        // The panes keep clear of the rounded corners; the footer runs below
-        // them in the window's bottom margin, with room above its text.
-        let workspace = if self.graphical { workspace.padding_pixels(crate::draw::WINDOW_PADDING) } else { workspace };
+        let workspace = if self.dock {
+            // Keep the composer and a usable thread on short panels.
+            let list = if !self.graphical {
+                Size::fixed(9)
+            } else if self.folded {
+                Size::fixed(2)
+            } else {
+                Size::bounded(5, 5, 11).grow(2)
+            };
+            main.push(custom("chats").height(list));
+            Node::column("workspace", main).gap(0).height(Size::fill(6))
+        } else {
+            let workspace = Node::row(
+                "workspace",
+                vec![
+                    sidebar,
+                    Node::column("main", main)
+                        .width(Size::fill(30))
+                        .gap(0),
+                ],
+            )
+            // One window: the list and the thread meet at a hairline.
+            .gap(if self.graphical { 0 } else { 1 })
+            .height(Size::fill(6));
+            // The panes keep clear of the rounded corners; the footer runs below
+            // them in the window's bottom margin, with room above its text.
+            if self.graphical { workspace.padding_pixels(crate::draw::WINDOW_PADDING) } else { workspace }
+        };
         let root = Node::column("app", vec![workspace, custom("footer").footer()]).gap(0);
         let view = View::new(root);
         // Graphics draw the picker as a sheet over the thread.
@@ -1637,6 +1743,13 @@ impl App {
             Command::new("open-media", "Open the latest photo or video"),
             Command::new("theme", "Switch theme: light, dark, Kanagawa").shortcut("alt+t"),
         ]);
+        if self.dock {
+            commands.retain(|c| !matches!(c.id.0.as_str(), "wider" | "narrower" | "theme"));
+            if self.graphical {
+                commands.push(Command::new("fold", "Toggle conversations").shortcut("alt+l"));
+                commands.push(Command::new("unread", "Filter unread").shortcut("alt+u"));
+            }
+        }
         commands
     }
 
@@ -1650,7 +1763,10 @@ impl App {
                     self.files_outcome(outcome);
                 }
                 "files-cancel" => self.close_files(),
+                "fold" if self.dock => self.toggle_list(),
+                "unread" if self.dock => self.toggle_unread(),
                 "search" => {
+                    self.folded = false;
                     self.searching = true;
                     self.focus("chats");
                 }
@@ -1669,9 +1785,9 @@ impl App {
                     self.help = false;
                     self.touch();
                 }
-                "wider" => self.resize_sidebar(4),
-                "narrower" => self.resize_sidebar(-4),
-                "theme" => {
+                "wider" if !self.dock => self.resize_sidebar(4),
+                "narrower" if !self.dock => self.resize_sidebar(-4),
+                "theme" if !self.dock => {
                     self.set_look(self.look.next());
                     self.status = format!("{} theme", self.look.label());
                 }
@@ -1748,6 +1864,7 @@ impl App {
                 }
             }
             Event::CustomScroll { id, lines, .. } => match id.0.as_str() {
+                "chats" if self.dock && self.folded => {}
                 "chats" => {
                     let max = (self.visible.len() - self.pins_shown()).saturating_sub(self.list_rows);
                     self.list_top =
@@ -1802,6 +1919,10 @@ impl App {
             return true;
         }
         if self.reaction_key(key) {
+            return true;
+        }
+        if self.dock && self.graphical && key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('f') {
+            self.handle(Event::Command("search".into()));
             return true;
         }
         let ctrl_v = key.code == KeyCode::Char('v') && key.modifiers == starcore::crossterm::event::KeyModifiers::CONTROL;
@@ -2128,6 +2249,14 @@ impl App {
             None => edit::rows(&self.draft.editor.text, self.composer_cols),
         }
     }
+    // A stale frame must never submit the newly selected recipient's draft.
+    pub fn dock_send_button(&mut self, rect: [f32; 4]) -> bool {
+        let ready = self.connected && (!self.draft.editor.text.trim().is_empty() || !self.draft.attachments.is_empty())
+            && (self.recipient.is_some() || self.open_convo().is_some());
+        self.dock_send = ready.then_some((self.draft.id, rect));
+        ready
+    }
+
     fn composer_pointer(&mut self, x: u16, y: u16) {
         // The send button sits at the right end.
         let k = if self.graphical { self.scale.max(0.1) } else { 1.0 };
@@ -2141,6 +2270,15 @@ impl App {
             return;
         }
         if self.graphical {
+            let right = if self.dock {
+                if let Some((id, [x, y, w, h])) = self.dock_send {
+                    if lx >= x && lx < x + w && ly >= y && ly < y + h {
+                        if self.connected && id == self.draft.id { self.send(); }
+                        return;
+                    }
+                }
+                right - crate::draw::SEND_W
+            } else { right };
             let [sx, _, sw, _] = crate::draw::smiley_box(right);
             if lx >= sx && lx < sx + sw {
                 self.toggle_picker(crate::react::Target::Composer);

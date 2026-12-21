@@ -5,6 +5,12 @@ Built on [STAR/CORE](https://github.com/bstar/starcore): in Kitty it draws
 real chat bubbles and photos, and plays videos in the window; anywhere else it
 runs in terminal cells and hands videos to mpv.
 
+Use `starmessages --dock` in a Kitty panel for a full-width thread with the
+conversation list below the composer. Click the Conversations bar or press
+Alt+L to fold it. Ctrl+F opens search, Alt+U filters unread chats and
+Alt+Up/Down changes conversations. Use `starmessages --demo --dock` for
+fictional data. Omit `--dock` for the standalone sidebar.
+
 - Conversations, threads, photos and videos from the Mac's `chat.db`, with
   contact names and photos from its address book.
 - Live updates pushed from a small agent on the Mac, which also keeps it awake

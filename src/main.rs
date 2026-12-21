@@ -27,7 +27,8 @@ use starcore::ui::{
     Event, Id, View,
 };
 
-const USAGE: &str = "starmessages [--host HOST] [--demo] [--cells]
+const USAGE: &str = "starmessages [--host HOST] [--demo] [--dock] [--cells]
+  --dock        thread first with conversations below the composer (Alt+L folds)
   --host HOST   ssh destination for the Mac (default: mac)
   --demo        fictional conversations, no SSH
   --cells       start in terminal cells instead of graphics
@@ -36,7 +37,7 @@ const USAGE: &str = "starmessages [--host HOST] [--demo] [--cells]
   --snapshot WxH OUT.png   render the demo to an image (graphics)
   --cells-snapshot WxH     print the demo as terminal cells
   --scroll N               snapshot the thread scrolled up N steps
-  --overlay tapbar|menu|select|emoji[:QUERY]|files[:DIR]|attach|drop   snapshot with an overlay open";
+  --overlay tapbar|menu|select|emoji[:QUERY]|files[:DIR]|attach|drop|fold   snapshot with an overlay open";
 
 impl Content for App {
     fn cursors(&mut self, _frame: &starcore::ui::Frame) -> Vec<starcore::native_surface::CursorRegion> {
@@ -111,7 +112,7 @@ impl Application for App {
         true
     }
     fn native_window_radius(&self) -> u16 {
-        crate::draw::WINDOW_RADIUS
+        if self.dock { 0 } else { crate::draw::WINDOW_RADIUS }
     }
     fn native_indicator_in(&self) -> Option<String> {
         Some("footer".into())
@@ -174,7 +175,7 @@ fn look_theme(look: draw::Look) -> Result<Theme> {
     use starcore::theme::color::Rgb;
     let base = match look {
         draw::Look::Light => "catppuccin-latte",
-        draw::Look::Dark => "one-dark",
+        draw::Look::Dark | draw::Look::Dock => "one-dark",
         draw::Look::Kanagawa => "kanagawa",
     };
     let builtin = BUILTINS.iter().find(|b| b.id == base).unwrap_or(&BUILTINS[0]);
@@ -205,6 +206,7 @@ fn look_theme(look: draw::Look) -> Result<Theme> {
 
 struct Args {
     host: Option<String>,
+    dock: bool,
     cells: bool,
     snapshot: Option<(u16, u16, Option<String>)>,
     scroll: u32,
@@ -219,6 +221,7 @@ struct Args {
 fn args() -> Result<Args> {
     let mut out = Args {
         host: Some("mac".into()),
+        dock: false,
         cells: false,
         snapshot: None,
         scroll: 0,
@@ -238,6 +241,7 @@ fn args() -> Result<Args> {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--host" => out.host = Some(it.next().context("--host needs a value")?),
+            "--dock" => out.dock = true,
             "--demo" => out.host = None,
             "--overlay" => out.overlay = it.next(),
             "--scroll" => out.scroll = it.next().context("--scroll needs N")?.parse()?,
@@ -271,9 +275,9 @@ fn args() -> Result<Args> {
 }
 
 /// Offline rendering of the demo for checking against the approved design.
-fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: bool, compose: Option<String>, scroll: u32, overlay: Option<String>) -> Result<()> {
+fn snapshot(dock: bool, w: u16, h: u16, out: Option<String>, open: Option<String>, expand: bool, compose: Option<String>, scroll: u32, overlay: Option<String>) -> Result<()> {
     use starcore::ui::{command::Registry, Runtime};
-    let mut app = App::new(None);
+    let mut app = App::new(None).with_dock(dock);
     app.settle();
     if let Some(key) = open {
         match key.as_str() {
@@ -298,6 +302,7 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
             app.handle(Event::Focused("composer".into()));
         }
         Some("drop") => app.drop_hover = true,
+        Some("fold") if dock => app.folded = true,
         _ => {}
     }
     let mut ui = Runtime::new(app.view(), Registry::new(app.commands())?, theme()?)?;
@@ -306,7 +311,7 @@ fn snapshot(w: u16, h: u16, out: Option<String>, open: Option<String>, expand: b
     ui.native_font_size(12);
     ui.native_monospace(true);
     ui.native_sans(true);
-    ui.native_window_radius(draw::WINDOW_RADIUS);
+    ui.native_window_radius(app.native_window_radius());
     ui.native_indicator_in(Some("footer"));
     if let Some(id) = app.take_focus() {
         ui.request_focus(id)?;
@@ -469,11 +474,11 @@ fn main() -> Result<()> {
         return check(&args.host.unwrap_or_else(|| "mac".into()));
     }
     if let Some((w, h, out)) = args.snapshot {
-        return snapshot(w, h, out, args.open, args.expand, args.compose, args.scroll, args.overlay);
+        return snapshot(args.dock, w, h, out, args.open, args.expand, args.compose, args.scroll, args.overlay);
     }
     if args.cells {
         let _logging = starcore::logging::init(&paths, true)?;
-        return Host::new(App::new(args.host), theme()?)?.run_cells();
+        return Host::new(App::new(args.host).with_dock(args.dock), theme()?)?.run_cells();
     }
     graphical(&paths, args.cells)
 }
@@ -490,15 +495,17 @@ fn graphical(paths: &starcore::paths::Paths, cells: bool) -> Result<()> {
         .with_paste_events()
         .run(|domain| {
             let mut host = Some("mac".to_string());
+            let mut dock = false;
             let mut it = domain.iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--host" => host = it.next().cloned(),
+                    "--dock" => dock = true,
                     "--demo" => host = None,
                     _ => {}
                 }
             }
-            let mut app = App::new(host);
+            let mut app = App::new(host).with_dock(dock);
             app.graphical = true;
             Ok(Shell { host: Host::new(app, theme()?)? })
         })
@@ -777,5 +784,38 @@ fn check(host: &str) -> Result<()> {
 
 /// The middle of the list's third row, for a snapshot's menu.
 fn menu_row(app: &app::App) -> f32 {
+    if app.dock { return draw::DOCK_TOP + draw::DOCK_ROW * 0.5; }
     draw::list_top(app.pins_shown()) + draw::ROW_H * 2.5
+}
+
+#[test]
+fn dock_controller_stacks_at_every_width_and_standalone_keeps_sidebar() {
+    use starcore::terminal_graphics::{session::Controller, Viewport};
+    for dock in [false, true] {
+        let mut app = app::tests::demo();
+        app.graphical = true;
+        app.dock = dock;
+        let mut shell = Shell { host: Host::new(app, theme().unwrap()).unwrap() };
+        for (w, h) in [(729, 2124), (390, 540), (1500, 900)] {
+            if !dock && w < 700 { continue; }
+            shell.scene(Viewport { width: w, height: h, columns: (w / 8) as u16, rows: (h / 24) as u16, generation: 1 });
+            assert!(shell.failure().is_none(), "{:?}", shell.failure());
+            let app = shell.host.app();
+            let [x, y, width, height] = app.thread_area.unwrap();
+            let [cx, cy, cw, ch] = app.composer_area.unwrap();
+            let [lx, ly, lw, lh] = app.chats_area.unwrap();
+            if dock {
+                assert_eq!((x, width), (cx, cw));
+                assert_eq!((x, width), (lx, lw));
+                assert_eq!(cy, y + height);
+                assert_eq!(ly, cy + ch);
+                assert!(lh >= 112 && lh <= 264);
+                assert!(app.handle_zone().is_none());
+                let footer = shell.host.frame().unwrap().get(&Id::from("footer")).unwrap();
+                assert_eq!(footer.area.height, 40);
+            } else {
+                assert!(lx + lw <= x && app.handle_zone().is_some());
+            }
+        }
+    }
 }
