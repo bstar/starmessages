@@ -1,11 +1,11 @@
 # STAR/MESSAGES
 
-Read and send Messages (iMessage and SMS) from a Mac, over SSH, in a terminal.
-Built on [STAR/CORE](https://github.com/bstar/starcore): in Kitty it draws
-real chat bubbles and photos, and plays videos in the window; anywhere else it
-runs in terminal cells and hands videos to mpv.
+Read and send Messages (iMessage and SMS) from a Mac over SSH.
+On Wayland, `starmessages` opens a native STAR/PORT window. The connected
+controller and offline demo use the same STAR/CORE renderer. Install both
+`starport` and `starmessages` on PATH. Use `--cells` for terminal mode.
 
-Use `starmessages --dock` in a Kitty panel for a full-width thread with the
+Use `starmessages --native --dock` for a full-width thread with the
 conversation list below the composer. Click the Conversations bar or press
 Alt+L to fold it. Ctrl+F opens search, Alt+U filters unread chats and
 Alt+Up/Down changes conversations. Use `starmessages --demo --dock` for

@@ -27,7 +27,8 @@ use starcore::ui::{
     Event, Id, View,
 };
 
-const USAGE: &str = "starmessages [--host HOST] [--demo] [--dock] [--cells]
+const USAGE: &str = "starmessages [--host HOST] [--demo] [--dock] [--native | --cells]
+  --native      native Wayland viewer (default on Wayland)
   --dock        thread first with conversations below the composer (Alt+L folds)
   --host HOST   ssh destination for the Mac (default: mac)
   --demo        fictional conversations, no SSH
@@ -207,6 +208,7 @@ fn look_theme(look: draw::Look) -> Result<Theme> {
 struct Args {
     host: Option<String>,
     dock: bool,
+    native: bool,
     cells: bool,
     snapshot: Option<(u16, u16, Option<String>)>,
     scroll: u32,
@@ -222,6 +224,7 @@ fn args() -> Result<Args> {
     let mut out = Args {
         host: Some("mac".into()),
         dock: false,
+        native: false,
         cells: false,
         snapshot: None,
         scroll: 0,
@@ -245,6 +248,7 @@ fn args() -> Result<Args> {
             "--demo" => out.host = None,
             "--overlay" => out.overlay = it.next(),
             "--scroll" => out.scroll = it.next().context("--scroll needs N")?.parse()?,
+            "--native" => out.native = true,
             "--cells" => out.cells = true,
             "--open" => out.open = it.next(),
             "--expand" => out.expand = true,
@@ -451,6 +455,13 @@ fn main() -> Result<()> {
     alsa_plugins();
     vulkan_drivers();
     let first = std::env::args().nth(1);
+    if first.as_deref() == Some("--native-relay") {
+        use std::os::unix::process::CommandExt;
+        let name = std::env::args().nth(2).context("Missing native session name")?;
+        let _: (Option<String>, bool) = serde_json::from_str(&std::env::var("STARMESSAGES_NATIVE_OPTIONS")?)?;
+        return Err(std::process::Command::new(std::env::current_exe()?)
+            .args(["--graphical-relay", &name]).exec()).context("Start native relay");
+    }
     if first.as_deref() == Some("--gpu-check") {
         return gpu_check();
     }
@@ -480,6 +491,16 @@ fn main() -> Result<()> {
         let _logging = starcore::logging::init(&paths, true)?;
         return Host::new(App::new(args.host).with_dock(args.dock), theme()?)?.run_cells();
     }
+    if args.native || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        use std::os::unix::process::CommandExt;
+        let mut viewer = std::process::Command::new("starport");
+        viewer.arg("messages");
+        if args.dock { viewer.arg("--dock"); }
+        if let Some(host) = args.host { viewer.arg("--host").arg(host); }
+        else { viewer.arg("--demo"); }
+        viewer.env("STARMESSAGES_CONTROLLER", std::env::current_exe()?);
+        return Err(viewer.exec()).context("Start the native STAR/PORT Messages viewer");
+    }
     graphical(&paths, args.cells)
 }
 
@@ -505,9 +526,20 @@ fn graphical(paths: &starcore::paths::Paths, cells: bool) -> Result<()> {
                     _ => {}
                 }
             }
+            // The relay re-execs this process to serve the connected app.
+            // Only native sessions use these options. None means offline demo.
+            let native = std::env::var("STARMESSAGES_NATIVE_OPTIONS").ok();
+            if let Some(options) = &native {
+                (host, dock) = serde_json::from_str::<(Option<String>, bool)>(options)?;
+            }
+            let demo = native.is_some() && host.is_none();
             let mut app = App::new(host).with_dock(dock);
+            if demo {
+                app.settle();
+                app.open_first();
+            }
             app.graphical = true;
-            Ok(Shell { host: Host::new(app, theme()?)? })
+            Ok(Shell { host: Host::new(app, theme()?)?, viewer_owned: native.is_some(), disconnected: false })
         })
 }
 
@@ -566,6 +598,8 @@ fn terminal_event(event: &starcore::crossterm::event::Event) -> Option<starcore:
 /// viewer's surface, so a large photo never uses the skin budget.
 struct Shell {
     host: Host<App>,
+    viewer_owned: bool,
+    disconnected: bool,
 }
 
 fn picture(
@@ -619,6 +653,7 @@ impl starcore::terminal_graphics::session::Controller for Shell {
         self.host.scene_dirty()
     }
     fn attached(&mut self) {
+        self.disconnected = false;
         self.host.attached()
     }
     fn capabilities(&mut self, c: starcore::terminal_graphics::capabilities::Capabilities) {
@@ -631,6 +666,7 @@ impl starcore::terminal_graphics::session::Controller for Shell {
         self.host.presentation(cells)
     }
     fn detached(&mut self) {
+        self.disconnected = true;
         self.host.detached()
     }
     fn output_pending(&mut self, pending: bool) {
@@ -676,7 +712,7 @@ impl starcore::terminal_graphics::session::Controller for Shell {
         self.host.failure()
     }
     fn closed(&self) -> bool {
-        self.host.closed()
+        (self.viewer_owned && self.disconnected) || self.host.closed()
     }
     fn shutdown(&mut self) {
         self.host.shutdown()
@@ -795,7 +831,7 @@ fn dock_controller_stacks_at_every_width_and_standalone_keeps_sidebar() {
         let mut app = app::tests::demo();
         app.graphical = true;
         app.dock = dock;
-        let mut shell = Shell { host: Host::new(app, theme().unwrap()).unwrap() };
+        let mut shell = Shell { host: Host::new(app, theme().unwrap()).unwrap(), viewer_owned: false, disconnected: false };
         for (w, h) in [(729, 2124), (390, 540), (1500, 900)] {
             if !dock && w < 700 { continue; }
             shell.scene(Viewport { width: w, height: h, columns: (w / 8) as u16, rows: (h / 24) as u16, generation: 1 });
