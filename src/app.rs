@@ -287,6 +287,7 @@ pub struct App {
     pub scale: f32,
     pub sidebar_px: [u16; 2],
     pub rev: u64,
+    panel_unread: Option<(PathBuf, u64, Option<u32>)>,
     pub help: bool,
     quit: bool,
     seen: HashMap<String, i64>,
@@ -413,6 +414,7 @@ impl App {
             scale: 1.0,
             sidebar_px: [0, 0],
             rev: 1,
+            panel_unread: None,
             help: false,
             quit: false,
             seen: if demo { HashMap::new() } else { load_seen() },
@@ -431,6 +433,8 @@ impl App {
     pub fn with_dock(mut self, dock: bool) -> Self {
         if dock {
             self.dock = true;
+            self.panel_unread = std::env::var_os("STARWM_PANEL_DIR")
+                .map(|dir| (PathBuf::from(dir).join("starmessages.unread"), 0, None));
             self.look = crate::draw::Look::Dock;
             crate::draw::set_look(self.look);
         }
@@ -2348,6 +2352,18 @@ impl App {
             self.minute = minute;
             self.touch();
             changed = true;
+        }
+        // Track local read changes as well as incoming updates, independently
+        // of whether the hidden viewer is currently requesting frames.
+        if self.panel_unread.as_ref().is_some_and(|(_, rev, _)| *rev != self.rev) {
+            let count = self.total_unread();
+            if let Some((path, rev, last)) = &mut self.panel_unread {
+                *rev = self.rev;
+                if *last != Some(count) {
+                    *last = Some(count);
+                    let _ = starcore::fs::write_private(path, count.to_string().as_bytes());
+                }
+            }
         }
         changed
     }
