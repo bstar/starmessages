@@ -1128,9 +1128,6 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
     let k = app.scale;
     let mut p = Paint::new(size, k, pal().frame);
     p.pane(pal().bg, [false, !app.new_mode, false, false]);
-    if app.dock && (app.new_mode || !app.connected || app.open_convo().is_none()) {
-        dock::header(&mut p, app, None);
-    }
     let (w, h) = (p.w(), p.h());
     p.cursor(0.0, 0.0, w, h, Cursor::Default);
     // The list's drag handle reaches a little way into the thread.
@@ -1185,7 +1182,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         y += height;
     }
     let content = y + 10.0;
-    let area_top = if app.dock { 88.0 } else { HEADER_H };
+    let area_top = if app.dock { 56.0 } else { HEADER_H };
     let area = h - area_top;
     let step = 36.0;
     let max_scroll = ((content - area) / step).ceil().max(0.0) as u32;
@@ -1440,7 +1437,7 @@ pub fn native_thread(app: &mut App, size: [u16; 2]) -> Option<Surface> {
         p.fill(w / 2.0 - bw / 2.0, h - 30.0, bw, 22.0, pal().selected, 11.0);
         p.centered(w / 2.0 - bw / 2.0, h - 28.0, bw, 18.0, label, pal().ink, 11.0, false);
     }
-    if app.dock { dock::header(&mut p, app, Some(&convo)); } else { thread_header(&mut p, app, &convo, w); }
+    if app.dock { dock::header(&mut p, app, &convo); } else { thread_header(&mut p, app, &convo, w); }
     if let Some(at) = tapbar_at {
         draw_tapbar(&mut p, app, at, w, h);
     }

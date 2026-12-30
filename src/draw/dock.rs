@@ -25,27 +25,21 @@ fn avatar(p: &mut Paint, app: &mut App, c: &model::Convo, y: f32, d: f32) {
     p.centered(12.0, y + d / 2.0 - 8.0, d, 16.0, &c.initials, color, 11.0, true);
 }
 
-pub(super) fn header(p: &mut Paint, app: &mut App, contact: Option<&model::Convo>) {
+pub(super) fn header(p: &mut Paint, app: &mut App, c: &model::Convo) {
     let w = p.w();
-    let a = pal().accent;
-    if let Some(c) = contact {
-        p.fill(0.0, 32.0, w, 56.0, pal().sidebar, 0.0);
-        avatar(p, app, c, 44.0, 32.0);
-        let room = (w - 140.0).max(0.0);
-        p.text(54.0, 49.0, room, 22.0, &p.fit(&c.title, room, 15.0), pal().ink, 15.0, true);
-        for (x, arrow) in [(w - 80.0, "↑"), (w - 40.0, "↓")] {
-            p.centered(x, 49.0, 40.0, 22.0, arrow, a, 16.0, true);
-            p.cursor(x, 32.0, 40.0, 56.0, Cursor::Pointer);
-        }
-        p.fill(0.0, 87.0, w, 1.0, pal().line, 0.0);
+    p.fill(0.0, 0.0, w, 56.0, pal().sidebar, 0.0);
+    avatar(p, app, c, 12.0, 32.0);
+    let sms = c.service == "SMS";
+    let room = (w - if sms { 184.0 } else { 140.0 }).max(0.0);
+    p.text(54.0, 17.0, room, 22.0, &p.fit(&c.title, room, 15.0), pal().ink, 15.0, true);
+    if sms {
+        p.right(w - 84.0, 17.0, 40.0, 22.0, "SMS", pal().accent, 11.0, true);
     }
-    bar(p, 146.0, w - 84.0);
-    for (i, ch) in "STAR/MESSAGES".chars().enumerate() {
-        p.mono(12.0 + i as f32 * 9.5, 7.0, 11.0, 18.0, &ch.to_string(), if i < 5 { pal().ink } else { a }, 12.0, true);
+    for (x, arrow) in [(w - 80.0, "↑"), (w - 40.0, "↓")] {
+        p.centered(x, 17.0, 40.0, 22.0, arrow, pal().accent, 16.0, true);
+        p.cursor(x, 0.0, 40.0, 56.0, Cursor::Pointer);
     }
-    if let Some(c) = contact {
-        p.right(w - 80.0, 7.0, 68.0, 18.0, model::service_label(&c.service), a, 11.0, true);
-    }
+    p.fill(0.0, 55.0, w, 1.0, pal().line, 0.0);
 }
 
 pub(super) fn chats(app: &mut App, size: [u16; 2]) -> Option<Surface> {

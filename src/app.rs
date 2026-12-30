@@ -708,7 +708,7 @@ impl App {
         let (px, py) = (f32::from(x) / k, f32::from(y) / k);
         let width = self.thread_area.map_or(0.0, |area| f32::from(area[2]) / k);
         if self.dock && self.graphical && !self.new_mode && self.open_convo().is_some()
-            && (32.0..88.0).contains(&py) && px >= width - 80.0 {
+            && (0.0..56.0).contains(&py) && px >= width - 80.0 {
             self.move_selection(if px < width - 40.0 { -1 } else { 1 });
             return;
         }
