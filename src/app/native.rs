@@ -906,7 +906,7 @@ mod tests {
         time: f64,
         events: Vec<Event>,
     ) -> FullOutput {
-        ctx.run_ui(
+        let mut output = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 720.))),
                 time: Some(time),
@@ -914,7 +914,10 @@ mod tests {
                 ..Default::default()
             },
             |ui| w.screen(ui),
-        )
+        );
+        // These headless tests inspect shapes without a renderer to upload textures.
+        output.textures_delta.clear();
+        output
     }
     fn press(key: Key, modifiers: Modifiers) -> Event {
         Event::Key {
